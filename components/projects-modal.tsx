@@ -9,6 +9,7 @@ import { ModalFrame } from "@/components/modal-frame";
 import { ProductionCostBreakdown } from "@/components/production-cost-breakdown";
 import { ProductionHistory } from "@/components/production-history";
 import { PrinterManager, type PrinterValues } from "@/components/printer-manager";
+import { estimateOperatingCosts, runProfit, summarizeRunCosts } from "@/lib/run-costs";
 import { CommercialSheetPanel, type CommercialTermsValues } from "@/components/commercial-sheet-panel";
 import { buildProjectExport, productionCsv, recipesCsv } from "@/lib/project-export";
 import {
@@ -130,31 +131,6 @@ function duration(minutes: number | null, language = defaultLanguage) {
   return `${hours} h${remaining ? ` ${remaining} min` : ""}`;
 }
 
-function totalsByCurrency(
-  filaments: ProductionRunFilament[],
-  components: ProductionRunComponent[],
-  operatingCosts?: ProductionRunCost
-) {
-  const totals = new Map<string, number>();
-  filaments.forEach((line) => {
-    if (line.currency && line.cost_amount != null) {
-      totals.set(line.currency, (totals.get(line.currency) ?? 0) + Number(line.cost_amount));
-    }
-  });
-  components.forEach((line) => {
-    totals.set(line.currency, (totals.get(line.currency) ?? 0) + Number(line.cost_amount));
-  });
-  if (operatingCosts) {
-    const total = [
-      operatingCosts.electricity_cost_amount,
-      operatingCosts.machine_cost_amount,
-      operatingCosts.labor_cost_amount,
-      operatingCosts.failure_cost_amount
-    ].reduce<number>((sum, value) => sum + (value == null ? 0 : Number(value)), 0);
-    if (total > 0) totals.set(operatingCosts.currency, (totals.get(operatingCosts.currency) ?? 0) + total);
-  }
-  return totals;
-}
 
 function ProjectForm({
   supplies,
@@ -411,20 +387,18 @@ function ProductionRunForm({
   });
 
   const selectedPrinter = printers.find((printer) => printer.id === printerId);
-  const resolvedPower = selectedPrinter?.average_power_w ?? profile.printer_average_power_w;
-  const resolvedMachineRate = selectedPrinter?.machine_cost_per_hour ?? profile.machine_cost_per_hour;
   const costCurrency = profile.production_cost_currency || baseCurrency;
-  const printerCurrencyMismatch = selectedPrinter?.machine_cost_per_hour != null && selectedPrinter.machine_cost_currency !== costCurrency;
+  const operating = estimateOperatingCosts({
+    printerHours: actualMinutes === "" ? null : Number(actualMinutes) / 60,
+    laborHours: actualLaborMinutes === "" ? null : Number(actualLaborMinutes) / 60,
+    profile: { ...profile, production_cost_currency: costCurrency },
+    printer: selectedPrinter,
+  });
+  const printerCurrencyMismatch = operating.printerCurrencyMismatch;
   if (printerCurrencyMismatch) shortageMessages.push(t("printRun.printerCurrencyMismatch"));
-  const actualHours = actualMinutes === "" ? null : Number(actualMinutes) / 60;
-  const laborHours = actualLaborMinutes === "" ? null : Number(actualLaborMinutes) / 60;
-  const electricityCost = actualHours == null
-    || profile.electricity_price_per_kwh == null
-    || resolvedPower == null
-    ? null
-    : actualHours * (Number(resolvedPower) / 1000) * Number(profile.electricity_price_per_kwh);
-  const machineCost = actualHours == null || printerCurrencyMismatch ? null : actualHours * Number(resolvedMachineRate);
-  const laborCost = laborHours == null ? null : laborHours * Number(profile.labor_cost_per_hour);
+  const electricityCost = operating.electricity;
+  const machineCost = operating.machine;
+  const laborCost = operating.labor;
   const failureCost = Number(failureCostAmount || 0);
   [electricityCost, machineCost, laborCost, failureCost].forEach((value) => {
     if (value != null && value > 0) previewTotals.set(costCurrency, (previewTotals.get(costCurrency) ?? 0) + value);
@@ -432,8 +406,8 @@ function ProductionRunForm({
   const hasIncompleteOperatingCosts = electricityCost == null || machineCost == null || laborCost == null;
 
   const parsedSale = saleAmount === "" ? null : Number(saleAmount);
-  const comparableCost = previewTotals.size === 1 && previewTotals.has(saleCurrency) && incompleteFilamentCosts === 0 && !hasIncompleteOperatingCosts
-    ? previewTotals.get(saleCurrency) ?? null
+  const comparableCost = incompleteFilamentCosts === 0 && !hasIncompleteOperatingCosts && [...previewTotals.keys()].every((currency) => currency === saleCurrency)
+    ? previewTotals.get(saleCurrency) ?? 0
     : null;
   const profit = parsedSale == null || comparableCost == null ? null : parsedSale - comparableCost;
 
@@ -588,7 +562,7 @@ export function ProjectsModal({
         ) : showCreate ? (
           <ProjectForm language={language} supplies={supplies} key={variantSource?.id ?? "new"} sourceName={variantSource?.name} initialValues={variantSource ? createVariantDraft(variantSource, requirements, components, rolls) : undefined} rolls={rolls} baseCurrency={baseCurrency} isSaving={isSavingProject} onCancel={() => { setShowCreate(false); setVariantSource(null); }} onCreate={onCreateProject} />
         ) : sheetProject ? (
-          <CommercialSheetPanel language={language} project={sheetProject}
+          <CommercialSheetPanel language={language} project={sheetProject} supplies={supplies}
             requirements={requirements} components={components} rolls={rolls} profile={profile}
             runs={runs} runFilaments={runFilaments} runComponents={runComponents} runCosts={runCosts}
             canSave={mode === "authenticated" && !!onSaveCommercialTerms} isSaving={isSavingCommercial}
@@ -654,13 +628,10 @@ export function ProjectsModal({
                     const filamentLines = runFilaments.filter((line) => line.run_id === run.id);
                     const componentLines = runComponents.filter((line) => line.run_id === run.id);
                     const operatingCosts = runCosts.find((cost) => cost.run_id === run.id);
-                    const totals = totalsByCurrency(filamentLines, componentLines, operatingCosts);
-                    const incomplete = filamentLines.some((line) => line.cost_amount == null)
-                      || !operatingCosts
-                      || operatingCosts.electricity_cost_amount == null
-                      || operatingCosts.machine_cost_amount == null
-                      || operatingCosts.labor_cost_amount == null;
-                    const comparable = run.sale_amount != null && run.sale_currency && totals.size === 1 && totals.has(run.sale_currency) && !incomplete ? totals.get(run.sale_currency) ?? null : null;
+                    const summary = summarizeRunCosts(filamentLines, componentLines, operatingCosts);
+                    const totals = summary.totals;
+                    const incomplete = summary.incomplete;
+                    const profit = runProfit(run, summary);
                     const date = language === "es" ? run.produced_at :
                       formatDate(run.produced_at, language, { dateStyle: "medium" }) ?? t("dateUnavailable");
                     const quantity = t(Number(run.quantity) === 1 ? "production.unitOne" : "production.unitMany", {
@@ -681,7 +652,7 @@ export function ProjectsModal({
                         <small>{t(incomplete ? "projects.subtotal" : "projects.cost")}</small>
                         {Array.from(totals.entries()).map(([currency, total]) => <span key={currency}>{displayMoney(currency, total)}</span>)}
                         {run.sale_amount != null && <strong>{t("projects.sale", { amount: displayMoney(run.sale_currency || baseCurrency, run.sale_amount) })}</strong>}
-                        {comparable != null && <small>{t("projects.profit", { amount: displayMoney(run.sale_currency || baseCurrency, Number(run.sale_amount) - comparable) })}</small>}
+                        {profit != null && <small>{t("projects.profit", { amount: displayMoney(run.sale_currency || baseCurrency, profit) })}</small>}
                       </div>
                       <ProductionCostBreakdown language={language} run={run} filaments={filamentLines} components={componentLines} operatingCosts={operatingCosts} />
                     </div>;

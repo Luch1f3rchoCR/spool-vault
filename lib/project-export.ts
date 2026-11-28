@@ -1,6 +1,7 @@
 // Exportación de proyectos y producción del usuario autenticado (JSON completo + CSV).
 // Usa solo los datos ya cargados en el cliente con la sesión del usuario (RLS), sin consultas nuevas
 // ni accesos administrativos. Excluye identificadores de usuario, rutas privadas de archivos y datos de facturación.
+import { runProfit, summarizeRunCosts } from "./run-costs.ts";
 
 export const EXPORT_SCHEMA = "proper.projects-export/v1";
 
@@ -65,6 +66,19 @@ export function toCsv(rows: readonly Row[], columns?: readonly string[]): string
   return [cols.map(csvCell).join(","), ...rows.map((r) => cols.map((c) => csvCell(r[c])).join(","))].join("\r\n") + "\r\n";
 }
 
+// Same engine as the app screens, so the CSV never disagrees with the project card.
+function runTotals(r: ExportRun) {
+  const line = (l: Row) => ({ cost_amount: l.cost_amount == null ? null : Number(l.cost_amount), currency: l.currency == null ? null : String(l.currency) });
+  const op = r.operating_costs;
+  const num = (v: unknown) => (v == null ? null : Number(v));
+  const summary = summarizeRunCosts(r.filaments.map(line), r.components.map(line), op ? {
+    currency: String(op.currency), electricity_cost_amount: num(op.electricity_cost_amount), machine_cost_amount: num(op.machine_cost_amount),
+    labor_cost_amount: num(op.labor_cost_amount), failure_cost_amount: num(op.failure_cost_amount),
+  } : null);
+  const profit = runProfit({ sale_amount: num(r.sale_amount), sale_currency: r.sale_currency == null ? null : String(r.sale_currency) }, summary);
+  return { total_cost: JSON.stringify(Object.fromEntries(summary.totals)), cost_complete: !summary.incomplete, missing: summary.missing.join(" "), profit };
+}
+
 /** One row per production run with its project and per-unit context. */
 export function productionCsv(exp: ReturnType<typeof buildProjectExport>): string {
   const rows = exp.projects.flatMap((p) => p.production_runs.map((r) => {
@@ -80,6 +94,7 @@ export function productionCsv(exp: ReturnType<typeof buildProjectExport>): strin
       operating_currency: costs.currency, electricity: costs.electricity_cost_amount, machine: costs.machine_cost_amount,
       labor: costs.labor_cost_amount, failure: costs.failure_cost_amount,
       sale_amount: r.sale_amount, sale_currency: r.sale_currency,
+      ...runTotals(r),
     };
   }));
   return toCsv(rows);
