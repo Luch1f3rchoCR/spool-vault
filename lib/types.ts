@@ -269,6 +269,11 @@ export type PrintProject = {
   is_archived: boolean;
   created_at: string;
   updated_at: string;
+  /** Ficha comercial (migration 20261128120000). Optional until the migration is applied everywhere. */
+  commercial_price_amount?: number | null;
+  commercial_price_currency?: string | null;
+  commercial_target_margin_pct?: number | null;
+  commercial_terms_updated_at?: string | null;
 };
 
 export type ProjectFilamentRequirement = {
