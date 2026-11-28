@@ -3624,3 +3624,23 @@ textarea:focus {
 .order-new-roll > button, .purchase-order-step > button { display: inline-flex; align-items: center; gap: 8px; padding: 10px 12px; min-height: 44px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; }
 .order-new-roll > button { margin-top: 12px; }
 .order-new-roll .form-grid small { font-size: .75rem; color: var(--muted); }
+
+/* Ficha comercial por proyecto */
+.commercial-sheet { display: grid; gap: 14px; }
+.commercial-sheet h3 { margin: 0; }
+.commercial-source { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.commercial-source button { min-height: 44px; padding: 8px 14px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink); font: inherit; cursor: pointer; }
+.commercial-source button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.commercial-source-note, .commercial-hint, .commercial-missing { margin: 0; color: var(--muted); font-size: .9rem; }
+.commercial-missing { color: var(--danger); }
+.commercial-breakdown, .commercial-results { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 0; }
+.commercial-breakdown div, .commercial-results div { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--paper); }
+.commercial-breakdown dt, .commercial-results dt { font-size: .78rem; color: var(--muted); }
+.commercial-breakdown dd, .commercial-results dd { margin: 4px 0 0; font-weight: 700; }
+.commercial-total { border-color: var(--accent) !important; }
+.commercial-results dd { font-size: 1.1rem; }
+.commercial-pricing { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; align-items: end; }
+.commercial-pricing p { margin: 0; display: grid; gap: 4px; }
+.commercial-pricing p span { font-size: .85rem; color: var(--muted); }
+.commercial-pricing input, .commercial-sheet > label input { min-height: 44px; width: 100%; }
+.commercial-actions { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }

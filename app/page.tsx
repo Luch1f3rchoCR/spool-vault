@@ -1,5 +1,6 @@
 "use client";
 
+import type { CommercialTermsValues } from "@/components/commercial-sheet-panel";
 import { useEffect, useMemo, useRef, useState } from "react";
 import jsQR from "jsqr";
 import QRCode from "qrcode";
@@ -842,6 +843,7 @@ export default function Home() {
   const [isAddingMissingPurchase, setIsAddingMissingPurchase] = useState(false);
   const [isSavingPurchaseOrder, setIsSavingPurchaseOrder] = useState(false);
   const [isSavingProject, setIsSavingProject] = useState(false);
+  const [isSavingCommercial, setIsSavingCommercial] = useState(false);
   const [isSavingProductionRun, setIsSavingProductionRun] = useState(false);
   const [isSavingPrinter, setIsSavingPrinter] = useState(false);
   const [isSavingProfile, setIsSavingProfile] = useState(false);
@@ -2187,6 +2189,26 @@ export default function Home() {
       setSupplyMovements(current=>[...result.movements,...current.filter(m=>m.supply_id!==saved.id)]);
       return {error:"",uncertain:false};
     } catch { return {error:"No pudimos confirmar la respuesta. Reintentá la misma operación sin duplicarla.",uncertain:true}; }
+  }
+
+  async function saveCommercialTerms(projectId: string, values: CommercialTermsValues) {
+    // Authenticated only: the user's session + RLS restrict the update to their own project row.
+    if (isSavingCommercial || !supabase || dataMode !== "authenticated") return false;
+    if (values.price != null && !(values.price > 0)) return false;
+    setIsSavingCommercial(true);
+    try {
+      const { data, error } = await supabase.from("print_projects").update({
+        commercial_price_amount: values.price,
+        commercial_price_currency: values.price == null ? null : values.currency,
+        commercial_target_margin_pct: values.targetMarginPct,
+        commercial_terms_updated_at: new Date().toISOString()
+      }).eq("id", projectId).select("*").single();
+      if (error || !data) return false;
+      setProjects((current) => current.map((item) => item.id === projectId ? data as PrintProject : item));
+      return true;
+    } finally {
+      setIsSavingCommercial(false);
+    }
   }
 
   async function createProject(values: ProjectCreateValues, file: File | null) {
@@ -4558,6 +4580,8 @@ export default function Home() {
           onCreateProject={createProject}
           onCompleteRun={completeProductionRun}
           onSavePrinter={savePrinter}
+          onSaveCommercialTerms={dataMode === "authenticated" ? saveCommercialTerms : undefined}
+          isSavingCommercial={isSavingCommercial}
           onOpenFile={openProjectFile}
         />
       )}
