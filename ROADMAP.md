@@ -4,6 +4,12 @@ Este archivo refleja lo que existe en el producto, no solamente ideas futuras.
 
 El contexto transversal y las decisiones recientes se consultan en [PROJECT_CONTEXT.md](./PROJECT_CONTEXT.md). Las hipótesis de marca, clientes y negocio están separadas de las funciones implementadas.
 
+## Proyección de fabricación · 2026-12-10
+
+- [x] Implementación en rama `feat/production-forecast`, basada en la ficha comercial #91: cantidad 1–1000, proyección lineal de ventas/costo/contribución, horas, trabajo activo, filamento e insumos, comparación con saldo vinculado; ES/EN.
+- [x] Tres pruebas unitarias del escalado y TypeScript estricto del módulo puro, sin acceso a producción.
+- [ ] Revisar PR apilado sobre #91, ejecutar build/typecheck integral y smoke visual. No publicado. No guardar escenarios ni descontar stock; no migración adicional.
+
 ## Avance por frente · 2026-11-08
 
 Los porcentajes cuentan hitos del alcance indicado, con el mismo peso por hito. Un borrador no cuenta como publicado. Beta, cotizaciones e idiomas se miden por separado.
