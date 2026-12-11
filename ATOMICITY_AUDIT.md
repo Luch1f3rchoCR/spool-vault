@@ -1,5 +1,9 @@
 # Auditoría de atomicidad y UX de Spool Vault
 
+## Proyección de fabricación · 2026-12-10
+
+En rama sobre ficha comercial #91. Vista derivada de resultados unitarios del motor existente y cantidades de receta o corrida seleccionada. Multiplica sin redondear por unidad; rechaza cantidad inválida, conserva nulos y pérdidas; no mezcla moneda ni genera corridas, ventas, reservas, movimientos, cambios de precio o escrituras de usuario. Stock vinculado se muestra como saldo actual, no como reserva; suma requisitos del mismo rollo/insumo y unidad. Cuando faltan datos detectables, oculta costo y contribución de la proyección; receta aún exige verificar BOM, merma y fuente de estimaciones. Sin nuevos RPC, migraciones ni acceso a Supabase. Pruebas unitarias del módulo puro 3/3 y typecheck dirigido; build y humo de la aplicación pendientes.
+
 ## Cotizaciones V1 · 2026-11-08
 
 En rama de desarrollo. Cada versión privada guarda un snapshot en una sola inserción validada, con total calculado en unidades monetarias menores y sin escrituras de stock. La clave de solicitud recupera exactamente la versión original, incluso tras una revisión posterior. RLS por cuenta, proyectos propios y permisos sin UPDATE/DELETE para los clientes. La descarga usa solo campos de cara al cliente; el desglose interno se conserva en el historial y el respaldo privado de la cuenta. El flujo integrado desde Proyectos se verificó en navegador con sesión simulada y base local aislada. Falta publicar la migración y verificar el flujo en el entorno autorizado.
