@@ -38,7 +38,7 @@ export function CommercialSheetPanel(props: Props) {
   const t = (key: MessageKey, values?: Readonly<Record<string, string | number>>) => translate(language, key, values);
   const [source, setSource] = useState<"run" | "recipe">("run");
   const [forecastQuantity, setForecastQuantity] = useState("5");
-  const [laborMinutes, setLaborMinutes] = useState("0");
+  const [laborMinutes, setLaborMinutes] = useState("");
   const [margin, setMargin] = useState(String(project.commercial_target_margin_pct ?? DEFAULT_TARGET_MARGIN_PCT));
   const [price, setPrice] = useState(project.commercial_price_amount != null ? String(project.commercial_price_amount) : "");
   const [saved, setSaved] = useState<"" | "ok" | "error">("");
@@ -102,7 +102,7 @@ export function CommercialSheetPanel(props: Props) {
   const runCost = historical ? props.runCosts.find((r) => r.run_id === run.id) : undefined;
   const laborPerUnit = historical
     ? (runCost?.actual_labor_minutes == null ? null : Number(runCost.actual_labor_minutes) / divisor)
-    : (Number(laborMinutes) > 0 && Number.isFinite(Number(laborMinutes)) ? Number(laborMinutes) : null);
+    : (laborMinutes.trim() !== "" && Number(laborMinutes) >= 0 && Number.isFinite(Number(laborMinutes)) ? Number(laborMinutes) : null);
   const incompleteForecast = sheet.missing.length > 0 || sheet.cogsPerUnit == null ||
     filamentGrams == null || !Number.isFinite(filamentGrams) || laborPerUnit == null ||
     (!historical && profile.machine_cost_per_hour == null);
