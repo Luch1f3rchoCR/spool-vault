@@ -3644,3 +3644,15 @@ textarea:focus {
 .commercial-pricing p span { font-size: .85rem; color: var(--muted); }
 .commercial-pricing input, .commercial-sheet > label input { min-height: 44px; width: 100%; }
 .commercial-actions { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+
+/* Read-only batch projection in the commercial sheet. */
+.production-forecast { display: grid; gap: 12px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); padding: 14px; }
+.production-forecast h4, .production-forecast h5 { margin: 0; }
+.forecast-controls { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 12px; align-items: end; }
+.forecast-controls label { display: grid; gap: 6px; min-width: 0; }
+.forecast-controls input { width: 100%; min-height: 44px; }
+.forecast-controls input[type="range"] { accent-color: var(--accent); }
+.forecast-materials { display: grid; gap: 8px; }
+.forecast-material { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 4px 12px; border-bottom: 1px solid var(--line); padding: 8px 0; overflow-wrap: anywhere; }
+.forecast-material small { grid-column: 1 / -1; color: var(--muted); }
+@media (max-width: 420px) { .forecast-controls { grid-template-columns: 1fr; } .production-forecast .commercial-results { grid-template-columns: minmax(0,1fr) minmax(0,1fr); } }

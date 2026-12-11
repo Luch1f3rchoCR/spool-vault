@@ -1,8 +1,23 @@
 # Checklist de Spool Vault
 
+## Investigación propuesta · costeo inverso desde el mercado (2026-12-10)
+WayForge solicita validar precio final asequible antes de decidir fabricación. Propuesta de extensión de ficha comercial (no implementada, requiere revisión de alcance):
+- [ ] Escenario de precio final / ingreso neto, costo objetivo y horas máximas para una contribución/h elegida; reutilizar el motor existente, sin alterar costos históricos, precios, inventario ni corridas.
+- [ ] Diferenciar tasas de recuperación por impresora y accesorios según uso, electricidad estimada vs real, rendimiento/merma de planificación vs fallos ya registrados, sin doble conteo. No codificar tarifas de WayForge como defaults universales.
+- [ ] Mostrar datos faltantes y no presentar margen parcial como completo; distinguir propuesta, costo real y precio aprobado; impuestos/comisiones explícitos cuando se conozcan, sin asumir tratamiento fiscal.
+- [ ] Revisar alcance, pruebas y UX con #91/#92 antes de implementación. Las pruebas reportadas en #92 no fueron reejecutadas en este cierre; build integral, smoke visual y migración #91 pendientes. No despliegue ni cambios DB.
+Referencia de negocio: [WayForge #28](https://github.com/Luch1f3rchoCR/wayforge/pull/28), handoff de costeo 2026-12-10.
+
+
 Este archivo refleja lo que existe en el producto, no solamente ideas futuras.
 
 El contexto transversal y las decisiones recientes se consultan en [PROJECT_CONTEXT.md](./PROJECT_CONTEXT.md). Las hipótesis de marca, clientes y negocio están separadas de las funciones implementadas.
+
+## Proyección de fabricación · 2026-12-10
+
+- [x] Implementación en rama `feat/production-forecast`, basada en la ficha comercial #91: cantidad 1–1000, proyección lineal de ventas/costo/contribución, horas, trabajo activo, filamento e insumos, comparación con saldo vinculado; ES/EN.
+- [x] Tres pruebas unitarias del escalado y TypeScript estricto del módulo puro, sin acceso a producción.
+- [ ] Revisar PR apilado sobre #91, ejecutar build/typecheck integral y smoke visual. No publicado. No guardar escenarios ni descontar stock; no migración adicional.
 
 ## Avance por frente · 2026-11-08
 
