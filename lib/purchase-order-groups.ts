@@ -158,3 +158,34 @@ export function applyKnownFilament<T extends NewOrderRoll>(line: T, filament: Kn
     quantity_g: filament.quantity_g > 0 ? filament.quantity_g : line.quantity_g
   };
 }
+
+// ---------------------------------------------------------------------------
+// Outcome of a failed create_purchase_order_v3 call
+
+export type PurchaseOrderOutcome = "saved" | "rejected" | "uncertain";
+
+// SQLSTATEs raised by the order functions' own validation (or by constraints)
+// inside the RPC transaction: PostgREST aborts it, so nothing was committed.
+const DEFINITE_REJECTIONS = new Set(["P0001", "22023", "22P02", "22003", "22007", "22008", "23502", "23503", "23505", "23514", "40001", "40P01"]);
+
+/**
+ * "rejected" only when the server answered with a validation error that rolled
+ * the transaction back, so the user may correct the draft and send a new
+ * operation. Anything else (network failure, timeout, 5xx, session/permission
+ * errors, empty or malformed bodies, or a replay that found the operation
+ * already stored with another payload) is "uncertain": the original attempt is
+ * kept and only it may be retried.
+ */
+export function classifyOrderFailure(error: { code?: string | null; message?: string | null } | null | undefined, status: number | null | undefined): Exclude<PurchaseOrderOutcome, "saved"> {
+  if (!error || !status || status < 400 || status >= 500 || [401, 403, 408, 429].includes(status)) return "uncertain";
+  if (!error.code || !DEFINITE_REJECTIONS.has(error.code)) return "uncertain";
+  if (/ya existe con datos diferentes/i.test(error.message ?? "")) return "uncertain";
+  return "rejected";
+}
+
+/** Stable serialization (sorted keys) to compare an attempt with its stored original. */
+export function canonicalPayload(value: unknown): string {
+  return JSON.stringify(value, (_key, item) => item && typeof item === "object" && !Array.isArray(item)
+    ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, (item as Record<string, unknown>)[key]]))
+    : item);
+}

@@ -867,6 +867,7 @@ h3 {
 .purchase-pending h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: 1rem; }
 .purchase-pending p { margin: 0 0 10px; line-height: 1.5; overflow-wrap: anywhere; }
 .purchase-pending-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
+.purchase-pending-note { margin: 0 0 12px; padding: 9px 10px; border-radius: 8px; background: rgba(201, 133, 43, 0.08); font-size: .85rem; line-height: 1.45; }
 .allocation-preview > p.allocation-note { color: var(--muted); font-weight: 400; }
 
 .purchase-order-step {

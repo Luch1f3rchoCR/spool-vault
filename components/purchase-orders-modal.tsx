@@ -17,7 +17,8 @@ import type {
 } from "@/lib/types";
 import {
   MAX_ORDER_LINES, applyKnownFilament, buildKnownFilaments, expandGroups, expandManualDraft, lineSubtotal,
-  resizeUnitIds, searchKnownFilaments, unitCount, type KnownFilament, type NewOrderGroup, type NewOrderRoll
+  resizeUnitIds, searchKnownFilaments, unitCount, type KnownFilament, type NewOrderGroup, type NewOrderRoll,
+  type PurchaseOrderOutcome
 } from "@/lib/purchase-order-groups";
 
 export type { NewOrderRoll } from "@/lib/purchase-order-groups";
@@ -58,7 +59,7 @@ type Props = {
   rolls?: FilamentRoll[];
   initialLine?: Partial<NewOrderRoll> | null;
   pendingOrder?: PendingPurchaseOrderSummary | null;
-  onRetryPending?: () => Promise<boolean>;
+  onRetryPending?: () => Promise<PurchaseOrderOutcome>;
   onDiscardPending?: () => void;
   orders: PurchaseOrder[];
   items: PurchaseOrderItem[];
@@ -72,7 +73,7 @@ type Props = {
   mode: "authenticated" | "demo" | "local" | "error";
   isSaving: boolean;
   onClose: () => void;
-  onCreate: (values: PurchaseOrderValues) => Promise<boolean>;
+  onCreate: (values: PurchaseOrderValues) => Promise<PurchaseOrderOutcome>;
 };
 
 type ManualDraft = Record<string, { shipping: string; other: string }>;
@@ -146,6 +147,10 @@ export function PurchaseOrdersModal({ purchases, rolls = [], initialLine = null,
   // True once this draft was sent: its own uncertain attempt is handled in place,
   // so the recovery notice only appears for attempts from an earlier session or view.
   const [draftSubmitted, setDraftSubmitted] = useState(false);
+  // While an attempt is uncertain: the draft that produced it is frozen (only the
+  // stored original may be retried) and any other draft cannot be saved yet.
+  const draftLocked = Boolean(pendingOrder) && draftSubmitted;
+  const saveBlocked = Boolean(pendingOrder) && !draftSubmitted;
   const knownFilaments = useMemo(() => buildKnownFilaments(rolls, purchases), [rolls, purchases]);
   const [lineError, setLineError] = useState<MessageKey | null>(null);
   const linesHeading = useRef<HTMLHeadingElement>(null);
@@ -286,7 +291,7 @@ export function PurchaseOrdersModal({ purchases, rolls = [], initialLine = null,
 
   async function submitOrder(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting.current || isSaving || lineDraft || !selectedPurchases.length || !manualMatches || !allocationFeasible || !paymentValid || unitsUsed > MAX_ORDER_LINES) return;
+    if (submitting.current || isSaving || pendingOrder || lineDraft || !selectedPurchases.length || !manualMatches || !allocationFeasible || !paymentValid || unitsUsed > MAX_ORDER_LINES) return;
     submitting.current = true;
     setDraftSubmitted(true);
     setFeedback(null);
@@ -295,7 +300,7 @@ export function PurchaseOrdersModal({ purchases, rolls = [], initialLine = null,
       other: otherAllocation.get(purchase.id) ?? 0
     }]));
     try {
-    const saved = await onCreate({
+    const outcome = await onCreate({
       new_rolls: expandedNewRolls, supplier_name: orderSupplier.trim(), currency: orderCurrency,
       purchase_ids: selectedIds,
       purchased_at: purchasedAt,
@@ -312,11 +317,22 @@ export function PurchaseOrdersModal({ purchases, rolls = [], initialLine = null,
       exchange_rate_kind: includePayment ? exchangeRateKind : null,
       exchange_rate_source: includePayment ? exchangeRateSource : ""
     });
-    if (saved) resetForm();
-    setSaveFailed(!saved);
-    setFeedback(saved ? "orderForm.saved" : "orderForm.unconfirmed");
+    applyOutcome(outcome, true);
     } catch { setSaveFailed(true); setFeedback("orderForm.failed"); }
     finally { submitting.current = false; }
+  }
+
+  function applyOutcome(outcome: PurchaseOrderOutcome, draftWasSent: boolean) {
+    if (outcome === "saved") {
+      if (draftWasSent) resetForm();
+      setSaveFailed(false); setFeedback("orderForm.saved");
+    } else if (outcome === "rejected") {
+      // Nothing was committed: the draft is editable again and a corrected save is a new operation.
+      if (draftWasSent) setDraftSubmitted(false);
+      setSaveFailed(true); setFeedback("orderForm.rejected");
+    } else {
+      setSaveFailed(true); setFeedback("orderForm.unconfirmed");
+    }
   }
 
   useEffect(() => { if (feedback && !isSaving) { feedbackRef.current?.focus(); feedbackRef.current?.scrollIntoView({ block: "nearest" }); } }, [feedback, isSaving]);
@@ -448,7 +464,7 @@ export function PurchaseOrdersModal({ purchases, rolls = [], initialLine = null,
 
         <div hidden={Boolean(selectedOrder)}>
         {feedback && <p ref={feedbackRef} tabIndex={-1} role={saveFailed ? "alert" : "status"} className={saveFailed ? "account-error" : "account-notice"}>{t(feedback)}{saveFailed && operationNote && <><br />{language === "en" && <>{t("account.originalMessage")} </>}<span lang="">{operationNote}</span></>}</p>}
-        {pendingOrder && !(draftSubmitted && (newRolls.length > 0 || selectedIds.length > 0)) && <section className="purchase-pending" aria-labelledby="purchase-pending-title">
+        {pendingOrder && !(isSaving && draftSubmitted) && <section className="purchase-pending" aria-labelledby="purchase-pending-title">
           <h3 id="purchase-pending-title"><RotateCcw size={17} aria-hidden="true" />{t("orderForm.pending.title")}</h3>
           <p>{t("orderForm.pending.body", { rolls: t(pendingOrder.rolls === 1 ? "orderForm.rollOne" : "orderForm.rollMany", { count: pendingOrder.rolls.toLocaleString(locale) }),
             supplier: pendingOrder.supplier, subtotal: displayMoney(pendingOrder.currency, pendingOrder.subtotal) })}</p>
@@ -462,10 +478,9 @@ export function PurchaseOrdersModal({ purchases, rolls = [], initialLine = null,
             <button className="secondary-action" type="button" disabled={isSaving} onClick={() => setConfirmDiscard(true)}>{t("orderForm.pending.discard")}</button>
             <button className="primary-action" type="button" disabled={isSaving} onClick={async () => {
               setFeedback(null);
-              const saved = await onRetryPending?.();
-              setSaveFailed(!saved);
-              setFeedback(saved ? "orderForm.saved" : "orderForm.unconfirmed");
-            }}><RotateCcw size={17} aria-hidden="true" />{isSaving ? t("orderForm.saving") : t("orderForm.pending.retry")}</button>
+              const outcome = await onRetryPending?.() ?? "uncertain";
+              applyOutcome(outcome, draftSubmitted);
+            }}><RotateCcw size={17} aria-hidden="true" />{isSaving ? t("orderForm.pending.retrying") : t("orderForm.pending.retry")}</button>
           </div>}
         </section>}
         <div className="purchase-order-summary">
@@ -476,7 +491,9 @@ export function PurchaseOrdersModal({ purchases, rolls = [], initialLine = null,
 
         {showForm && (
           <form lang={language} className="purchase-order-form" onSubmit={submitOrder} aria-busy={isSaving}>
-            <fieldset disabled={isSaving} className="purchase-order-fields">
+            {draftLocked && <p className="purchase-pending-note" role="status">{t("orderForm.pending.locked")}</p>}
+            {saveBlocked && <p className="purchase-pending-note" role="status">{t("orderForm.pending.blocked")}</p>}
+            <fieldset disabled={isSaving || draftLocked} className="purchase-order-fields">
             <div className="purchase-order-header form-grid">
               <label>{t("orderForm.supplier")}<input required maxLength={200} list="order-suppliers" value={orderSupplier} disabled={isSaving || existingPurchases.length > 0} onChange={(event) => setSupplierName(event.target.value)} /></label>
               <datalist id="order-suppliers">{supplierNames.map((name) => <option key={name} value={name} />)}</datalist>
@@ -581,7 +598,7 @@ export function PurchaseOrdersModal({ purchases, rolls = [], initialLine = null,
 
               <label className="order-notes">{t("orderForm.notes")}<textarea maxLength={1000} value={notes} disabled={isSaving} placeholder={t("orderForm.notesPlaceholder")} onChange={(event) => setNotes(event.target.value)} /></label>
               <div className="purchase-order-total"><span>{t("orderForm.total", { subtotal: displayMoney(anchor?.currency ?? "CRC", subtotal), charges: displayMoney(anchor?.currency ?? "CRC", shipping + otherCharges) })}</span><strong>{displayMoney(anchor?.currency ?? "CRC", subtotal + shipping + otherCharges)}</strong></div>
-              <button className="primary-action" type="submit" disabled={isSaving || !selectedPurchases.length || !manualMatches || !allocationFeasible || !paymentValid || unitsUsed > MAX_ORDER_LINES}><Save size={18} aria-hidden="true" />{isSaving ? t("orderForm.saving") : t("orderForm.save")}</button>
+              <button className="primary-action" type="submit" disabled={isSaving || Boolean(pendingOrder) || !selectedPurchases.length || !manualMatches || !allocationFeasible || !paymentValid || unitsUsed > MAX_ORDER_LINES}><Save size={18} aria-hidden="true" />{isSaving ? t("orderForm.saving") : t("orderForm.save")}</button>
             </div>
             </fieldset>
           </form>

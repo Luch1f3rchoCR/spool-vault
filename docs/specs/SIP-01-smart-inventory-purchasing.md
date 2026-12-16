@@ -36,6 +36,10 @@ Registrar una compra con varios filamentos y cantidades, reutilizando filamentos
 - **Reparto manual:** se escribe por línea visible y se divide entre sus rollos al céntimo exacto (partes ≥ 0, diferencia máxima de ₡0,01; el residuo va a los primeros rollos).
 - **Filamento conocido (SIP-01a):** se deriva de rollos y compras propios, identificado por marca, material, línea, nombre y HEX. No se crea ningún catálogo persistente provisional.
 - **Recuperación:** el intento exacto (`request_id` + payload) se guarda en `sessionStorage` por usuario antes de enviar, siguiendo el precedente de Insumos y Perfiles. Se resuelve solo cuando la orden ya aparece cargada (`purchase_orders.request_id`) y no se mezcla entre cuentas.
+- **Intento inmutable (hardening 2026-12-15):** mientras el resultado sea incierto, el intento guardado no se sobrescribe. Solo se reenvía su `request_id` y payload originales. El borrador que lo produjo queda fijado, y cualquier otro borrador («Nueva orden», «Comprar de nuevo») se puede preparar pero no guardar hasta resolverlo.
+- **Rechazo definitivo frente a incierto:** solo un error de validación del servidor (HTTP 4xx con SQLSTATE de validación o restricción, `classifyOrderFailure`) libera el intento y permite corregir y guardar como una operación nueva. La red, timeouts, 5xx, sesión o permisos, respuestas vacías o incompletas, y «ya existe con datos diferentes» (que implica que la orden se guardó) se tratan como inciertos.
+- **«Dejar de seguir en este dispositivo»:** solo olvida el seguimiento local, previa confirmación. No cancela nada en el servidor; si la orden se guardó, aparece al recargar.
+- **Cuenta activa:** el estado «Guardando» y el resultado pertenecen a la cuenta que inició el guardado. Si la cuenta cambia durante la solicitud, la respuesta no se muestra ni se mezcla, y la cuenta original la recupera por `request_id`.
 
 ## Alcance SIP-01a
 
@@ -74,7 +78,12 @@ Catálogo persistente (FIL-01), familias de color, procedencia del HEX, acabado,
 - `node --test tests/*.test.cjs` (incluye `purchase-order-groups.test.cjs`, 8 casos).
 - `node tests/local-database.cjs` en PostgreSQL 17 aislado (`--network none`): `purchase_order_new_filaments.sql` cubre ×2, 2+3 por valor, reparto manual dividido, *replay*, IDs regenerados rechazados, fallo de unidad, ID repetido, 101 unidades, residuo negativo con 0,60 entre 100 rollos, 100 unidades aceptadas y aislamiento entre cuentas.
 - `tests/order-new-filaments.browser.cjs` (320/390/1280): regresión de una unidad más el escenario multi-unidad (conocido, 3 + 2, reparto manual, respuesta perdida con y sin commit, recarga, cambio de cuenta, reintento exacto, «Comprar de nuevo»). `tests/add-purchase-navigation.browser.cjs` sin cambios y en verde.
-- No probado: cambio de cuenta *mientras* la solicitud está en vuelo dentro del navegador. Lo cubre la guarda en código (`activeUserId`); no hay prueba E2E dedicada.
+- Hardening: `runPendingSafety` a 390 y 1280 px.
+  - Rechazo P0001 → corrección → operación nueva.
+  - Respuesta perdida tras commit → borrador fijado e intento idéntico byte a byte tras cerrar, «Comprar de nuevo», otro borrador y «Conservar».
+  - Cambio de cuenta en vuelo por `BroadcastChannel`, sin recargar: B no ve datos, mensajes ni estado «Guardando», y A recupera su orden sin una solicitud nueva.
+  - Una mutación que quitaba la guarda `activeUserId` hizo fallar la prueba («A's order never reaches B»).
+- Preview de Vercel: las variables de Supabase existen solo para `production`. `/api/supabase-config` del Preview responde sin URL ni clave, así que corre en modo local/demo y no toca ninguna base.
 
 ## Siguiente incremento · FIL-01 Filament Catalog (`DRAFT`)
 

@@ -127,21 +127,12 @@ async function run(browser, width) {
  await modal.getByRole('alert').filter({hasText:'No pudimos confirmar'}).waitFor();
  assert.match(await modal.locator('.purchase-draft-lines').innerText(),/Test Matte/);
  assert.equal(requests.length,1);
- if(width===390) {
-  await modal.getByRole('button',{name:'Editar línea 1: Test Matte',exact:true}).click();
-  editor=page.getByRole('dialog',{name:'Editar filamento de la compra',exact:true});
-  await editor.getByLabel('Precio por rollo (CRC)').fill('11700');
-  await editor.getByRole('button',{name:'Actualizar línea',exact:true}).click();
-  await modal.getByRole('button',{name:'Guardar orden',exact:true}).click();
-  await modal.getByRole('alert').filter({hasText:'datos diferentes'}).waitFor();
-  await modal.getByRole('button',{name:'Editar línea 1: Test Matte',exact:true}).click();
-  editor=page.getByRole('dialog',{name:'Editar filamento de la compra',exact:true});
-  await editor.getByLabel('Precio por rollo (CRC)').fill('11500');
-  await editor.getByRole('button',{name:'Actualizar línea',exact:true}).click();
- }
- await modal.getByRole('button',{name:'Guardar orden',exact:true}).click();
+ // Uncertain result: the draft is frozen and only the stored original can be retried.
+ assert.equal(await modal.getByRole('button',{name:'Editar línea 1: Test Matte',exact:true}).isDisabled(),true,'an uncertain draft cannot be edited');
+ assert.equal(await modal.getByRole('button',{name:'Guardar orden',exact:true}).isDisabled(),true,'an uncertain draft cannot be re-sent with other data');
+ await modal.locator('.purchase-pending').getByRole('button',{name:'Reintentar guardado'}).click();
  await modal.getByRole('status').filter({hasText:'Orden guardada'}).waitFor();
- assert.equal(requests.length,width===390?3:2);
+ assert.equal(requests.length,2);
  assert.equal(await modal.locator('.purchase-draft-lines > li').count(),0);
  assert.equal(await modal.locator('.purchase-invoice-card').count(),1);
  await modal.getByRole('button',{name:/Ver líneas de compra/}).click();
@@ -359,4 +350,174 @@ async function runMultiUnit(browser, width) {
  console.log(`PASS ${width}px multi-unit: known filament without retyping (price not copied), 3 + 2 rolls → 5 units with stable IDs, manual split, ${commitBeforeLoss?'committed-then-lost response resolved on reload without duplicates':'uncommitted attempt survives reload and account switch, exact retry'}`);
  await context.close();
 }
-(async()=>{await fs.mkdir(evidence,{recursive:true}); const browser=await chromium.launch({headless:true});try{for(const width of [320,390,1280]) { await run(browser,width); await runMultiUnit(browser,width); }}finally{await browser.close();}})().catch(e=>{console.error(e);process.exitCode=1;});
+// SIP-01a hardening · definite rejection vs uncertain result, immutable attempt,
+// other drafts / "Comprar de nuevo" while pending, and an account switch while the
+// request is still in flight (in-page, through the auth BroadcastChannel).
+async function runPendingSafety(browser, width) {
+ const context = await browser.newContext({ viewport: { width, height: 844 }, serviceWorkers: 'block' });
+ const page = await context.newPage(); const errors = []; page.on('pageerror',e=>errors.push(e.message));
+ const users = {
+  a: { id:'d1000000-0000-4000-8000-0000000000a3', email:'safe-a@example.invalid', aud:'authenticated',role:'authenticated',app_metadata:{},user_metadata:{} },
+  b: { id:'d1000000-0000-4000-8000-0000000000b4', email:'safe-b@example.invalid', aud:'authenticated',role:'authenticated',app_metadata:{},user_metadata:{} }
+ };
+ const session = user => { const token=['e30',Buffer.from(JSON.stringify({sub:user.id,exp:Math.floor(Date.now()/1000)+3600})).toString('base64url'),'test'].join('.');
+  return {access_token:token,refresh_token:'test',expires_at:Math.floor(Date.now()/1000)+3600,expires_in:3600,token_type:'bearer',user}; };
+ await context.addInitScript(value=>{ if(!localStorage.getItem('sb-spool-test-auth-token')) localStorage.setItem('sb-spool-test-auth-token',JSON.stringify(value)); }, session(users.a));
+ const oldRoll={id:'roll-old',brand:'Bambu Lab',material:'PLA',product_line:'PLA Matte',color_name:'Charcoal',color_hex:'#333333',initial_weight_g:1000,available_weight_g:120,low_threshold_g:200,status:'low',currency:'CRC',price_amount:11000,supplier_id:'supplier-safe',package_type:'refill',spool_id:null,spool_cost_amount:0,filament_cost_amount:11000,purchase_date:'2026-10-01',location:null,qr_payload:null,nfc_tag_id:null};
+ const oldPurchase={id:'purchase-old',roll_id:'roll-old',supplier_id:'supplier-safe',supplier_name:'Safe Shop',brand:'Bambu Lab',material:'PLA',product_line:'PLA Matte',color_name:'Charcoal',color_hex:'#333333',quantity_g:1000,package_type:'refill',total_price:11000,spool_cost:0,filament_cost:11000,currency:'CRC',purchased_at:'2026-10-01'};
+ let saved=null; const requests=[]; const loads={a:0,b:0}; let hold=null;
+ const build = payload => {
+  const p=payload.p_order, lines=p.new_rolls;
+  const purchases=lines.map(l=>({id:`purchase-${l.line_id}`,roll_id:`roll-${l.line_id}`,supplier_id:'supplier-safe',supplier_name:p.supplier_name,brand:l.brand,material:l.material,product_line:l.product_line,color_name:l.color_name,color_hex:l.color_hex,quantity_g:l.quantity_g,package_type:l.package_type,total_price:l.total_price,spool_cost:l.spool_cost,filament_cost:l.total_price-l.spool_cost,currency:p.currency,purchased_at:p.purchased_at}));
+  const rolls=purchases.map(v=>({id:v.roll_id,brand:v.brand,material:v.material,product_line:v.product_line,color_name:v.color_name,color_hex:v.color_hex,initial_weight_g:v.quantity_g,available_weight_g:v.quantity_g,low_threshold_g:200,status:'new',currency:v.currency,price_amount:v.total_price,supplier_id:v.supplier_id,package_type:v.package_type,spool_id:null,spool_cost_amount:v.spool_cost,filament_cost_amount:v.filament_cost,purchase_date:p.purchased_at,location:null,qr_payload:null,nfc_tag_id:null}));
+  const subtotal=purchases.reduce((sum,v)=>sum+v.total_price,0);
+  const order={id:'order-safe',request_id:payload.p_request_id,supplier_id:'supplier-safe',supplier_name:p.supplier_name,purchased_at:p.purchased_at,currency:p.currency,subtotal_amount:subtotal,shipping_amount:0,other_charges_amount:0,total_amount:subtotal,allocation_method:p.allocation_method,cost_confidence:p.cost_confidence};
+  const items=purchases.map((v,i)=>({...v,id:`item-safe-${i}`,purchase_history_id:v.id,order_id:order.id,base_amount:v.total_price,filament_base_cost:v.filament_cost,allocated_shipping:0,allocated_other_charges:0,landed_total:v.total_price,filament_landed_cost:v.filament_cost,cost_confidence:'actual'}));
+  return {order,items,rolls,purchases,suppliers:[{id:'supplier-safe',name:p.supplier_name,website_url:null,notes:null}],payment:null,replayed:false};
+ };
+ await context.route('**/*', async route=>{
+  const request=route.request(), url=new URL(request.url()), name=url.pathname.split('/').pop();
+  if(url.origin===new URL(base).origin) {
+   if(url.pathname==='/api/supabase-config') return route.fulfill({json:{url:'https://spool-test.supabase.co',publishableKey:'sb_publishable_test'}});
+   return route.continue();
+  }
+  if(url.origin!=='https://spool-test.supabase.co') return route.abort();
+  const bearer=(request.headers().authorization||'').split(' ')[1]||'';
+  let sub=''; try { sub=JSON.parse(Buffer.from(bearer.split('.')[1]||'','base64url').toString()).sub; } catch {}
+  const own=sub!==users.b.id, user=own?users.a:users.b;
+  let result=[];
+  if(url.pathname==='/auth/v1/user') result=user;
+  else if(name==='user_profiles') result={user_id:user.id,base_currency:'CRC',display_name:own?'Cuenta A':'Cuenta B'};
+  else if(name==='get_tester_first_visit') result={status:'active'};
+  else if(name==='filament_rolls') { loads[own?'a':'b']++; result=own?[oldRoll,...(saved?.rolls||[])]:[]; }
+  else if(name==='purchase_history') result=own?[oldPurchase,...(saved?.purchases||[])]:[];
+  else if(name==='purchase_orders') result=own&&saved?[saved.order]:[];
+  else if(name==='purchase_order_items') result=own?saved?.items||[]:[];
+  else if(name==='suppliers') result=own?saved?.suppliers||[]:[];
+  else if(name==='create_purchase_order_v3') {
+   assert.equal(own,true,'account B must never send account A\'s order');
+   const payload=request.postDataJSON(); requests.push(payload); const call=requests.length;
+   if(call===1) return route.fulfill({status:400,json:{code:'P0001',message:'Revisa peso, precio y costo de spool',details:null,hint:null}});
+   if(call===2) {
+    assert.notEqual(payload.p_request_id,requests[0].p_request_id,'a corrected order after a definite rejection is a new operation');
+    assert.ok(payload.p_order.new_rolls.every(l=>l.total_price===9500));
+    saved=build(payload);
+    return route.fulfill({status:503,json:{message:'Simulated lost response after commit'}});
+   }
+   assert.equal(payload.p_request_id,requests[1].p_request_id,'retries reuse the uncertain operation');
+   assert.deepEqual(payload.p_order,requests[1].p_order,'retries send the immutable original payload');
+   if(hold) await hold.promise;
+   result={...saved,replayed:true};
+  }
+  return route.fulfill({json:result});
+ });
+ const pendingKey = user => `proper-purchase-order-pending:${user.id}`;
+ const readPending = user => page.evaluate(key=>sessionStorage.getItem(key),pendingKey(user));
+ const switchLive = async user => {
+  const before=loads[user===users.a?'a':'b'];
+  await page.evaluate(value=>{ localStorage.setItem('sb-spool-test-auth-token',JSON.stringify(value)); const channel=new BroadcastChannel('sb-spool-test-auth-token'); channel.postMessage({event:'SIGNED_IN',session:value}); channel.close(); }, session(user));
+  const key=user===users.a?'a':'b';
+  for(let i=0;i<100&&loads[key]===before;i++) await page.waitForTimeout(50);
+  assert.ok(loads[key]>before,`data reloaded for ${user.email} without reloading the page`);
+  await page.waitForTimeout(400);
+ };
+ const purchasesDialog = () => page.getByRole('dialog',{name:'Mis compras',exact:true});
+ const openPurchases = async () => { if(!(await purchasesDialog().isVisible())) await page.getByRole('button',{name:'Compras',exact:true}).click(); await purchasesDialog().waitFor(); return purchasesDialog(); };
+
+ await page.goto(base);
+ await page.getByRole('button',{name:new RegExp(`Perfil.*${users.a.email}`)}).waitFor();
+ let modal=await openPurchases();
+ await modal.getByRole('button',{name:'Nueva orden'}).click();
+ await modal.getByLabel('Proveedor de la orden').fill('Safe Shop');
+ await modal.getByRole('button',{name:'Agregar filamento',exact:true}).click();
+ let editor=page.getByRole('dialog',{name:'Agregar filamento a la compra',exact:true});
+ await editor.getByLabel('Nombre del color').fill('Teal');
+ await editor.getByLabel('Cantidad de rollos').fill('2');
+ await editor.getByLabel('Precio por rollo (CRC)').fill('9000');
+ await editor.getByRole('button',{name:'Incluir en la compra'}).click();
+
+ // 1 · Definite rejection: nothing was saved, nothing is kept, the draft can be corrected.
+ await modal.getByRole('button',{name:'Guardar orden',exact:true}).click();
+ await modal.getByRole('alert').filter({hasText:'rechazó la orden y no guardó nada'}).waitFor();
+ assert.match(await modal.getByRole('alert').filter({hasText:'rechazó'}).innerText(),/Revisa peso, precio y costo de spool/);
+ assert.equal(await readPending(users.a),null,'a definite rejection leaves no pending attempt');
+ assert.equal(await modal.locator('.purchase-pending').count(),0);
+ await modal.getByRole('button',{name:'Editar línea 1: Teal',exact:true}).click();
+ editor=page.getByRole('dialog',{name:'Editar filamento de la compra',exact:true});
+ await editor.getByLabel('Precio por rollo (CRC)').fill('9500');
+ await editor.getByRole('button',{name:'Actualizar línea',exact:true}).click();
+
+ // 2 · Committed but the response is lost: the attempt is frozen and stored once.
+ await modal.getByRole('button',{name:'Guardar orden',exact:true}).click();
+ await modal.getByRole('alert').filter({hasText:'No pudimos confirmar'}).waitFor();
+ const original=await readPending(users.a);
+ assert.equal(JSON.parse(original).id,requests[1].p_request_id);
+ assert.equal(await modal.getByRole('button',{name:'Editar línea 1: Teal',exact:true}).isDisabled(),true);
+ assert.equal(await modal.getByRole('button',{name:'Quitar línea 1: Teal',exact:true}).isDisabled(),true);
+ assert.equal(await modal.getByRole('button',{name:'Agregar filamento',exact:true}).isDisabled(),true);
+ assert.equal(await modal.getByRole('button',{name:'Guardar orden',exact:true}).isDisabled(),true);
+ await modal.locator('.purchase-pending-note').filter({hasText:'quedó fijado'}).waitFor();
+ await modal.locator('.purchase-pending').scrollIntoViewIfNeeded();
+ await page.screenshot({path:path.join(evidence,`pending-locked-${width}.png`)});
+
+ // 3 · Closing, "Comprar de nuevo", another draft and cancelling never touch the stored attempt.
+ await modal.getByRole('button',{name:'Cerrar ventana'}).click();
+ await page.getByRole('button',{name:'Inventario',exact:true}).click();
+ await page.getByRole('button',{name:/Charcoal/}).first().click();
+ await page.getByRole('button',{name:'Comprar de nuevo',exact:true}).click();
+ editor=page.getByRole('dialog',{name:'Agregar filamento a la compra',exact:true});
+ assert.equal(await editor.getByLabel('Nombre del color').inputValue(),'Charcoal');
+ await editor.getByLabel('Precio por rollo (CRC)').fill('11200');
+ await editor.getByRole('button',{name:'Incluir en la compra'}).click();
+ modal=purchasesDialog();
+ await modal.locator('.purchase-pending').waitFor();
+ await modal.locator('.purchase-pending-note').filter({hasText:'después de resolver'}).waitFor();
+ assert.equal(await modal.getByRole('button',{name:'Guardar orden',exact:true}).isDisabled(),true,'another order cannot overwrite the pending attempt');
+ assert.equal(await modal.getByRole('button',{name:'Editar línea 1: Charcoal',exact:true}).isDisabled(),false,'the new draft stays editable');
+ await page.screenshot({path:path.join(evidence,`pending-other-draft-${width}.png`)});
+ await modal.getByRole('button',{name:'Editar línea 1: Charcoal',exact:true}).click();
+ await page.getByRole('dialog',{name:'Editar filamento de la compra',exact:true}).getByRole('button',{name:'Cancelar',exact:true}).click();
+ // "Dejar de seguir" asks first and explains it does not cancel the server operation; keep it.
+ await modal.locator('.purchase-pending').getByRole('button',{name:'Dejar de seguir en este dispositivo'}).click();
+ assert.match(await modal.locator('.purchase-pending').innerText(),/no cancela la orden en el servidor/);
+ await modal.locator('.purchase-pending').getByRole('button',{name:'Conservar'}).click();
+ await modal.getByRole('button',{name:'Cerrar ventana'}).click();
+ assert.equal(await readPending(users.a),original,'the stored attempt is byte-identical after all of this');
+ assert.equal(requests.length,2,'no request was sent by closing, re-purchasing or drafting');
+
+ // 4 · Account switch while A's retry is in flight.
+ let release; hold={promise:new Promise(resolve=>{release=resolve;})};
+ modal=await openPurchases();
+ await modal.locator('.purchase-pending').getByRole('button',{name:'Reintentar guardado'}).click();
+ for(let i=0;i<100&&requests.length<3;i++) await page.waitForTimeout(50);
+ assert.equal(requests.length,3,'A retry reached the server');
+ await switchLive(users.b);
+ modal=await openPurchases();
+ assert.equal(await modal.locator('.purchase-pending').count(),0,'B does not see A\'s pending order');
+ assert.equal(await modal.getByRole('button',{name:/Guardando|Reintentando/}).count(),0,'B does not inherit A\'s saving state');
+ assert.equal(await modal.getByRole('button',{name:'Nueva orden'}).isEnabled(),true);
+ release(); hold=null;
+ await page.waitForTimeout(1200);
+ assert.equal(await modal.locator('.purchase-invoice-card').count(),0,'A\'s order never reaches B');
+ assert.equal(await modal.getByRole('status').count()+await modal.getByRole('alert').count(),0,'no message about A\'s order is shown to B');
+ assert.doesNotMatch(await page.locator('body').innerText(),/Orden y prorrateo guardados|ya estaba guardada|Safe Shop|Teal/);
+ await page.screenshot({path:path.join(evidence,`pending-account-b-${width}.png`)});
+ assert.equal(await readPending(users.b),null);
+ assert.equal(await readPending(users.a),original,'A keeps its original attempt while B is active');
+
+ // A comes back: its order is loaded by request_id and the attempt resolves without a new request.
+ await switchLive(users.a);
+ modal=await openPurchases();
+ await modal.locator('.purchase-invoice-card').first().waitFor();
+ for(let i=0;i<60&&await readPending(users.a)!==null;i++) await page.waitForTimeout(50);
+ assert.equal(await readPending(users.a),null,'A recovered its original operation');
+ assert.equal(await modal.locator('.purchase-pending').count(),0);
+ assert.equal(requests.length,3,'no duplicate request');
+ await page.getByRole('button',{name:'Cerrar ventana'}).click();
+ await page.getByRole('button',{name:'Inventario',exact:true}).click();
+ assert.equal(await page.getByRole('button',{name:/Teal.*1.?000 g/}).count(),2,'exactly two Teal rolls');
+ assert.deepEqual(errors,[]);
+ console.log(`PASS ${width}px pending safety: definite rejection → corrected new operation; uncertain → frozen original; close / Comprar de nuevo / other draft keep it; account switch in flight isolates B and A recovers without duplicates`);
+ await context.close();
+}
+(async()=>{await fs.mkdir(evidence,{recursive:true}); const browser=await chromium.launch({headless:true});try{for(const width of [320,390,1280]) { await run(browser,width); await runMultiUnit(browser,width); if(width!==320) await runPendingSafety(browser,width); }}finally{await browser.close();}})().catch(e=>{console.error(e);process.exitCode=1;});

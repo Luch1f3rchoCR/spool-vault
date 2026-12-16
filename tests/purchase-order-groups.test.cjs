@@ -4,7 +4,8 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const {
   MAX_ORDER_LINES, resizeUnitIds, unitCount, expandGroups, splitAmount, lineSubtotal,
-  expandManualDraft, buildKnownFilaments, searchKnownFilaments, applyKnownFilament, knownFilamentKey
+  expandManualDraft, buildKnownFilaments, searchKnownFilaments, applyKnownFilament, knownFilamentKey,
+  classifyOrderFailure, canonicalPayload
 } = require('../lib/purchase-order-groups.ts');
 
 let sequence = 0;
@@ -105,4 +106,27 @@ test('known filaments: recover identity + HEX, latest purchase as reference only
   assert.equal(applied.location, 'Gaveta 2');
   assert.equal(applied.package_type, 'spooled');
   assert.deepEqual(applied.unit_line_ids, draft.unit_line_ids);
+});
+
+test('only server validation errors are definite rejections; everything else keeps the original attempt', () => {
+  assert.equal(classifyOrderFailure({ code: 'P0001', message: 'Revisa peso, precio y costo de spool' }, 400), 'rejected');
+  assert.equal(classifyOrderFailure({ code: '22023', message: 'Orden no valida' }, 400), 'rejected');
+  assert.equal(classifyOrderFailure({ code: '23505', message: 'duplicate key' }, 409), 'rejected');
+  // Replay found the operation stored with another payload: it WAS committed.
+  assert.equal(classifyOrderFailure({ code: '22023', message: 'La operacion ya existe con datos diferentes' }, 400), 'uncertain');
+  for (const [error, status] of [
+    [{ code: '', message: 'TypeError: Failed to fetch' }, 0],
+    [{ message: 'Simulated lost response' }, 503],
+    [{ code: 'P0001', message: 'x' }, 500],
+    [{ code: '42501', message: 'Sesion requerida' }, 401],
+    [{ code: 'PGRST301', message: 'JWT expired' }, 401],
+    [{ code: '57014', message: 'canceling statement due to statement timeout' }, 400],
+    [null, 200], [undefined, undefined]
+  ]) assert.equal(classifyOrderFailure(error, status), 'uncertain', JSON.stringify(error));
+});
+
+test('stored attempt comparison ignores key order but not values', () => {
+  assert.equal(canonicalPayload({ b: 1, a: { d: [1, { y: 2, x: 1 }], c: '' } }), canonicalPayload({ a: { c: '', d: [1, { x: 1, y: 2 }] }, b: 1 }));
+  assert.notEqual(canonicalPayload({ new_rolls: [{ total_price: 11500 }] }), canonicalPayload({ new_rolls: [{ total_price: 11700 }] }));
+  assert.notEqual(canonicalPayload({ new_rolls: [{ line_id: 'a' }, { line_id: 'b' }] }), canonicalPayload({ new_rolls: [{ line_id: 'b' }, { line_id: 'a' }] }));
 });
