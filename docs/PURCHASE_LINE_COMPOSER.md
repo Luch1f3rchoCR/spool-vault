@@ -25,3 +25,7 @@ El QR existente identifica el registro de cada rollo. El código SP pertenece al
 ## Entrega y dependencias
 
 Rama `feat/purchase-line-composer`, desde main `c5894ffa1fcfce22eb5d9ecbeaf986280a4ac5a3`. Implementación verificada para PR borrador; no equivale a publicación. No depende del PR #55 (URL pública), pendiente de autorización explícita de merge/deploy tras bloqueo automático. ROADMAP y documentación compartida de marketing permanecen reservados por PR #45; la continuidad de este bloque queda aquí.
+
+## SIP-01a · Cantidades y filamentos conocidos
+
+Cada línea del borrador puede representar N rollos iguales: cantidad, peso y precio por rollo, y subtotal calculado. Antes de guardar se expande en N partidas físicas con `line_id` estables y se reutiliza `create_purchase_order_v3` sin cambios. El editor ofrece «Buscar filamento conocido», el detalle del rollo «Comprar de nuevo», y una orden sin confirmar se puede reintentar tras recargar. Contrato, decisiones y evidencia: `docs/specs/SIP-01-smart-inventory-purchasing.md`.

@@ -56,6 +56,8 @@ import { listQuotationVersions, saveQuotation } from "@/lib/quotations-client";
 import {
   PurchaseOrdersModal,
   newOrderPurchase,
+  type NewOrderRoll,
+  type PendingPurchaseOrderSummary,
   type PurchaseOrderValues
 } from "@/components/purchase-orders-modal";
 import {
@@ -181,6 +183,26 @@ type PurchaseView = {
   latestCorrection: PurchaseCorrection | null;
   correctionCount: number;
 };
+// SIP-01a: the exact operation sent to create_purchase_order_v3 is kept per
+// user before sending, so a lost response survives closing the modal, reloading
+// or switching accounts. Same request_id + payload replays; never a new order.
+type PendingPurchaseOrder = { id: string; values: PurchaseOrderValues };
+const pendingPurchaseOrderKey = (userId: string) => `proper-purchase-order-pending:${userId}`;
+function readPendingPurchaseOrder(userId: string): PendingPurchaseOrder | null {
+  if (!userId || typeof window === "undefined") return null;
+  try {
+    const item = JSON.parse(window.sessionStorage.getItem(pendingPurchaseOrderKey(userId)) ?? "null");
+    return typeof item?.id === "string" && item?.values && Array.isArray(item.values.new_rolls) ? item : null;
+  } catch { return null; }
+}
+function summarizePendingPurchaseOrder(pending: PendingPurchaseOrder | null, purchases: PurchaseRecord[]): PendingPurchaseOrderSummary | null {
+  if (!pending) return null;
+  const { values } = pending;
+  const existing = values.purchase_ids.reduce((sum, id) => sum + Number(purchases.find((purchase) => purchase.id === id)?.total_price ?? 0), 0);
+  const added = values.new_rolls.reduce((sum, line) => sum + Math.round(Number(line.total_price || 0) * 100), 0) / 100;
+  return { rolls: values.new_rolls.length + values.purchase_ids.length, supplier: values.supplier_name, currency: values.currency, subtotal: existing + added };
+}
+
 function filamentPurchaseKey(filament: Pick<PurchaseRecord, "brand" | "material" | "product_line" | "color_name">) {
   return JSON.stringify([filament.brand, filament.material, filament.product_line, filament.color_name]
     .map((value) => (value ?? "").normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase()));
@@ -855,6 +877,9 @@ export default function Home() {
   const purchaseCorrectionRequests = useRef<Record<string, { id: string; fingerprint: string }>>({});
   const missingPurchaseRequests = useRef<Record<string, { id: string; fingerprint: string }>>({});
   const purchaseOrderRequest = useRef<{ id: string; fingerprint: string } | null>(null);
+  const [pendingPurchaseOrder, setPendingPurchaseOrder] = useState<PendingPurchaseOrder | null>(null);
+  const [reorderSeed, setReorderSeed] = useState<Partial<NewOrderRoll> | null>(null);
+  const activeUserId = useRef("");
   const projectRequest = useRef<{ id: string; projectId: string; fingerprint: string; filePath: string | null } | null>(null);
   const productionRunRequest = useRef<{ id: string; projectId: string; fingerprint: string } | null>(null);
   const printerRequests = useRef<Record<string, { id: string; fingerprint: string }>>({});
@@ -1177,6 +1202,25 @@ export default function Home() {
 
     return () => subscription.unsubscribe();
   }, [supabase]);
+
+  useEffect(() => {
+    // A pending operation belongs to the account that started it: never reuse
+    // another account's request ID or show its draft.
+    activeUserId.current = signedInUserId;
+    const stored = readPendingPurchaseOrder(signedInUserId);
+    purchaseOrderRequest.current = stored ? { id: stored.id, fingerprint: "" } : null;
+    setPendingPurchaseOrder(stored);
+  }, [signedInUserId]);
+
+  useEffect(() => {
+    // The order already exists (e.g. committed before the response was lost):
+    // its data was loaded normally, so the pending attempt is resolved.
+    if (!pendingPurchaseOrder || !purchaseOrders.some((order) => order.request_id === pendingPurchaseOrder.id)) return;
+    try { window.sessionStorage.removeItem(pendingPurchaseOrderKey(signedInUserId)); } catch { /* storage unavailable */ }
+    if (purchaseOrderRequest.current?.id === pendingPurchaseOrder.id) purchaseOrderRequest.current = null;
+    setPendingPurchaseOrder(null);
+    setSyncNote("La orden pendiente ya estaba guardada; recuperamos su resultado sin duplicarla.");
+  }, [pendingPurchaseOrder, purchaseOrders, signedInUserId]);
 
   useEffect(() => {
     if (!usingSupabase && dataMode === "local" && rolls.length) saveLocal(LOCAL_ROLLS_KEY, rolls);
@@ -1560,15 +1604,33 @@ export default function Home() {
     const fingerprint = JSON.stringify({ ...values, purchase_ids: [...values.purchase_ids].sort() });
     try {
       if (usingSupabase && supabase) {
+        const ownerId = signedInUserId;
+        if (!ownerId) {
+          setSyncNote("Iniciá sesión de nuevo para guardar la orden.");
+          return false;
+        }
         const pending = purchaseOrderRequest.current;
         // Keep the operation ID until confirmed. Editing after a lost response
         // must not silently create a second order with duplicate new rolls.
         const request = { id: pending?.id ?? crypto.randomUUID(), fingerprint };
+        const stored: PendingPurchaseOrder = { id: request.id, values };
+        try {
+          window.sessionStorage.setItem(pendingPurchaseOrderKey(ownerId), JSON.stringify(stored));
+        } catch {
+          setSyncNote("No pudimos preparar un reintento seguro en este navegador. No se envió la orden.");
+          return false;
+        }
         purchaseOrderRequest.current = request;
+        setPendingPurchaseOrder(stored);
         const { data, error } = await supabase.rpc("create_purchase_order_v3", {
           p_request_id: request.id,
           p_order: values
         });
+        if (activeUserId.current !== ownerId) {
+          // The account changed while saving: keep the attempt for its owner and
+          // do not mix its result into the current account's state.
+          return false;
+        }
         if (error || !data) {
           setSyncNote(`No se pudo confirmar la orden. Podés reintentar sin duplicarla: ${error?.message ?? "respuesta vacía"}`);
           return false;
@@ -1594,6 +1656,8 @@ export default function Home() {
           ]);
         }
         purchaseOrderRequest.current = null;
+        try { window.sessionStorage.removeItem(pendingPurchaseOrderKey(ownerId)); } catch { /* storage unavailable */ }
+        setPendingPurchaseOrder(null);
         setSyncNote(result.replayed ? "Esta orden ya estaba guardada; recuperamos su resultado." : "Orden y prorrateo guardados correctamente.");
         return true;
       }
@@ -1624,6 +1688,19 @@ export default function Home() {
     } finally {
       setIsSavingPurchaseOrder(false);
     }
+  }
+
+  async function retryPendingPurchaseOrder() {
+    const pending = pendingPurchaseOrder;
+    if (!pending) return false;
+    purchaseOrderRequest.current = { id: pending.id, fingerprint: "" };
+    return createPurchaseOrder(pending.values);
+  }
+
+  function discardPendingPurchaseOrder() {
+    try { window.sessionStorage.removeItem(pendingPurchaseOrderKey(signedInUserId)); } catch { /* storage unavailable */ }
+    purchaseOrderRequest.current = null;
+    setPendingPurchaseOrder(null);
   }
 
   async function saveProfile(values: ProfileValues) {
@@ -4497,7 +4574,13 @@ export default function Home() {
 
       {showPurchaseOrders && (
         <PurchaseOrdersModal
+          key={signedInUserId || "local"}
           purchases={effectivePurchases}
+          rolls={rolls}
+          initialLine={reorderSeed}
+          pendingOrder={dataMode === "authenticated" ? summarizePendingPurchaseOrder(pendingPurchaseOrder, effectivePurchases) : null}
+          onRetryPending={retryPendingPurchaseOrder}
+          onDiscardPending={discardPendingPurchaseOrder}
           orders={purchaseOrders}
           items={purchaseOrderItems}
           payments={purchaseOrderPayments}
@@ -4509,7 +4592,7 @@ export default function Home() {
           operationNote={syncNote}
           mode={dataMode}
           isSaving={isSavingPurchaseOrder}
-          onClose={() => setShowPurchaseOrders(false)}
+          onClose={() => { setShowPurchaseOrders(false); setReorderSeed(null); }}
           onCreate={createPurchaseOrder}
         />
       )}
@@ -4682,6 +4765,15 @@ export default function Home() {
               <button className="secondary-action" type="button" onClick={() => setPurchaseHistoryRollId(selectedRoll.id)}>
                 <History size={16} aria-hidden="true" />
                 <span>Compras anteriores</span>
+              </button>
+              <button className="secondary-action" type="button" onClick={() => {
+                // Identity and nominal weight only; price is typed for the new purchase.
+                setReorderSeed({ brand: selectedRoll.brand, material: selectedRoll.material, product_line: selectedRoll.product_line || "Genérico",
+                  color_name: selectedRoll.color_name, color_hex: selectedRoll.color_hex, quantity_g: Number(selectedRoll.initial_weight_g) || 1000 });
+                setShowPurchaseOrders(true);
+              }}>
+                <ShoppingCart size={16} aria-hidden="true" />
+                <span>Comprar de nuevo</span>
               </button>
               {selectedRollPurchase ? (
                 <button
