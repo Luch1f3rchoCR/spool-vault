@@ -164,6 +164,7 @@ El alcance y las condiciones para ampliar el piloto se mantienen en [Clientes y 
 - [x] SIP-01a: cantidad de rollos por línea, precio por rollo y subtotal; cada unidad sigue siendo un rollo físico independiente.
 - [x] SIP-01a: reutilizar un filamento conocido (derivado de rollos y compras) y «Comprar de nuevo» desde el rollo, sin copiar precios.
 - [x] SIP-01a: recuperar una orden sin confirmar tras recarga o cambio de cuenta, sin duplicarla.
+- [x] SIP-01b: tarjeta compacta de características recuperadas (filamento conocido y «Comprar de nuevo»); sin inventar línea «Genérico».
 - [ ] FIL-01: catálogo personal de filamentos (perfil reutilizable, familias, procedencia del HEX) — `DRAFT` en `docs/specs/SIP-01-smart-inventory-purchasing.md`.
 
 ## Multimoneda y perfil

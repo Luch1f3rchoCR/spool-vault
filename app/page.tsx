@@ -4781,9 +4781,10 @@ export default function Home() {
                 <span>Compras anteriores</span>
               </button>
               <button className="secondary-action" type="button" onClick={() => {
-                // Identity and nominal weight only; price is typed for the new purchase.
-                setReorderSeed({ brand: selectedRoll.brand, material: selectedRoll.material, product_line: selectedRoll.product_line || "Genérico",
-                  color_name: selectedRoll.color_name, color_hex: selectedRoll.color_hex, quantity_g: Number(selectedRoll.initial_weight_g) || 1000 });
+                // Identity and nominal weight only, exactly as recorded; price and presentation are typed for the new purchase.
+                const nominal = Number(selectedRoll.initial_weight_g);
+                setReorderSeed({ brand: selectedRoll.brand, material: selectedRoll.material, product_line: selectedRoll.product_line ?? "",
+                  color_name: selectedRoll.color_name, color_hex: selectedRoll.color_hex, ...(nominal > 0 ? { quantity_g: nominal } : {}) });
                 setShowPurchaseOrders(true);
               }}>
                 <ShoppingCart size={16} aria-hidden="true" />
