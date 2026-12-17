@@ -17,7 +17,7 @@ import type {
 } from "@/lib/types";
 import {
   MAX_ORDER_LINES, applyKnownFilament, buildKnownFilaments, expandGroups, expandManualDraft, lineSubtotal,
-  resizeUnitIds, searchKnownFilaments, unitCount, type KnownFilament, type NewOrderGroup, type NewOrderRoll,
+  knownFilamentKey, resizeUnitIds, searchKnownFilaments, unitCount, type KnownFilament, type NewOrderGroup, type NewOrderRoll,
   type PurchaseOrderOutcome
 } from "@/lib/purchase-order-groups";
 
@@ -142,7 +142,10 @@ export function PurchaseOrdersModal({ purchases, rolls = [], initialLine = null,
   const [newRolls, setNewRolls] = useState<NewOrderGroup[]>([]);
   const [lineDraft, setLineDraft] = useState<NewOrderGroup | null>(() => initialLine ? blankLine(initialLine) : null);
   const [knownQuery, setKnownQuery] = useState("");
-  const [appliedKnown, setAppliedKnown] = useState<KnownFilament | null>(null);
+  // The recovered-identity card is derived from the line itself; this only reveals the fields.
+  const [editIdentity, setEditIdentity] = useState(false);
+  const knownSearch = useRef<HTMLInputElement>(null);
+  const focusSearch = useRef(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   // True once this draft was sent: its own uncertain attempt is handled in place,
   // so the recovery notice only appears for attempts from an earlier session or view.
@@ -364,10 +367,21 @@ export function PurchaseOrdersModal({ purchases, rolls = [], initialLine = null,
 
   function applyKnown(filament: KnownFilament) {
     setLineDraft((line) => line ? applyKnownFilament(line, filament) : line);
-    setAppliedKnown(filament);
+    setEditIdentity(false);
     setKnownQuery("");
     setLineError(null);
   }
+
+  // Choose another filament: clears the identity only; quantity, price and presentation stay.
+  function changeKnown() {
+    const blank = blankLine();
+    updateLine({ brand: blank.brand, material: blank.material, product_line: blank.product_line, color_name: "", color_hex: blank.color_hex, quantity_g: blank.quantity_g });
+    setEditIdentity(false);
+    focusSearch.current = true;
+  }
+  useEffect(() => {
+    if (focusSearch.current && knownSearch.current) { knownSearch.current.focus(); focusSearch.current = false; }
+  });
 
   function closeLine() {
     if (isSaving) return;
@@ -375,7 +389,7 @@ export function PurchaseOrdersModal({ purchases, rolls = [], initialLine = null,
     setLineDraft(null);
     setLineError(null);
     setKnownQuery("");
-    setAppliedKnown(null);
+    setEditIdentity(false);
   }
 
   function includeLine(event: React.FormEvent<HTMLFormElement>) {
@@ -397,14 +411,42 @@ export function PurchaseOrdersModal({ purchases, rolls = [], initialLine = null,
     const editing = newRolls.some((row) => row.line_id === line.line_id);
     const maxQuantity = Math.max(1, MAX_ORDER_LINES - (unitsUsed - (newRolls.find((row) => row.line_id === line.line_id)?.unit_line_ids.length ?? 0)));
     const matches = searchKnownFilaments(knownFilaments, knownQuery);
+    const lineKey = knownFilamentKey(line);
+    const known = knownFilaments.find((item) => item.key === lineKey);
+    const showCard = Boolean(known) && !editIdentity;
     const withCurrent = (current: string, options: string[]) => Array.from(new Set([current, ...options].filter(Boolean)));
     return <ModalFrame lang={language} className="purchase-orders-modal" titleId="purchase-line-title" eyebrow={t("orderForm.lineDraft")}
       title={t(editing ? "orderForm.editLineTitle" : "orderForm.addLineTitle")} busy={isSaving}
       onClose={closeLine} onBack={closeLine} viewKey={`line-${line.line_id}`} closeLabel={t("orderForm.back")} backLabel={t("orderForm.back")}>
       <p className="form-help">{t("orderForm.physicalRollHelp")}</p>
-      {knownFilaments.length > 0 && <div className="known-filament-picker">
+      {known && showCard && <section className="known-filament-card" aria-labelledby="known-filament-card-title">
+        <span className="known-filament-swatch" style={{ backgroundColor: line.color_hex }} aria-hidden="true" />
+        <div className="known-filament-card-body">
+          <p className="eyebrow">{t("orderForm.known.cardEyebrow")}</p>
+          <h3 id="known-filament-card-title">{line.color_name}</h3>
+          <dl>
+            <div><dt>{t("brand")}</dt><dd>{line.brand}</dd></div>
+            <div><dt>{t("rollEdit.material")}</dt><dd>{line.material}</dd></div>
+            <div><dt>{t("rollEdit.line")}</dt><dd>{line.product_line || t("orderForm.known.noLine")}</dd></div>
+            <div><dt>HEX</dt><dd>{line.color_hex.toUpperCase()}</dd></div>
+            <div><dt>{t("orderForm.known.nominalWeight")}</dt><dd>{t("orderForm.perRollWeight", { grams: line.quantity_g.toLocaleString(locale) })}</dd></div>
+          </dl>
+        </div>
+        <p className="known-filament-applied">
+          <History size={16} aria-hidden="true" />
+          <span>{known.last_purchase ? t("orderForm.known.lastPrice", {
+            amount: displayMoney(known.last_purchase.currency, known.last_purchase.total_price),
+            date: dateLabel(known.last_purchase.purchased_at), supplier: known.last_purchase.supplier_name
+          }) : t("orderForm.known.noPrice")}</span>
+        </p>
+        <div className="known-filament-card-actions">
+          <button className="secondary-action" type="button" disabled={isSaving} onClick={() => setEditIdentity(true)}><Pencil size={16} aria-hidden="true" />{t("orderForm.known.edit")}</button>
+          <button className="secondary-action" type="button" disabled={isSaving} onClick={changeKnown}><Search size={16} aria-hidden="true" />{t("orderForm.known.change")}</button>
+        </div>
+      </section>}
+      {!showCard && knownFilaments.length > 0 && <div className="known-filament-picker">
         <label><span><Search size={16} aria-hidden="true" />{t("orderForm.known.label")}</span>
-          <input type="search" value={knownQuery} disabled={isSaving} placeholder={t("orderForm.known.placeholder")} autoComplete="off"
+          <input ref={knownSearch} type="search" value={knownQuery} disabled={isSaving} placeholder={t("orderForm.known.placeholder")} autoComplete="off"
             onChange={(event) => setKnownQuery(event.target.value)} /></label>
         <small>{t("orderForm.known.help")}</small>
         {matches.length ? <ul className="known-filament-results">
@@ -415,25 +457,19 @@ export function PurchaseOrdersModal({ purchases, rolls = [], initialLine = null,
             </button>
           </li>)}
         </ul> : <p className="form-help">{t("orderForm.known.empty")}</p>}
-        {appliedKnown && <p className="known-filament-applied" role="status">
-          <History size={16} aria-hidden="true" />
-          <span>{t("orderForm.known.applied", { name: appliedKnown.color_name })}{" "}
-            {appliedKnown.last_purchase ? t("orderForm.known.lastPrice", {
-              amount: displayMoney(appliedKnown.last_purchase.currency, appliedKnown.last_purchase.total_price),
-              date: dateLabel(appliedKnown.last_purchase.purchased_at), supplier: appliedKnown.last_purchase.supplier_name
-            }) : t("orderForm.known.noPrice")}</span>
-        </p>}
       </div>}
       <form className="purchase-line-editor" onSubmit={includeLine}>
         <fieldset disabled={isSaving} className="purchase-line-editor-fields form-grid">
+          {!showCard && <>
           <label>{t("brand")}<select value={line.brand} onChange={(event) => updateLine({ brand: event.target.value })}>{withCurrent(line.brand, brandOptions).map((name) => <option key={name}>{name}</option>)}</select></label>
           <label>{t("rollEdit.material")}<select value={line.material} onChange={(event) => updateLine({ material: event.target.value, product_line: lineOptionsByMaterial[event.target.value]?.[0] || "Genérico" })}>{withCurrent(line.material, materialOptions).map((name) => <option key={name}>{name}</option>)}</select></label>
-          <label>{t("rollEdit.line")}<select value={line.product_line} onChange={(event) => updateLine({ product_line: event.target.value })}>{withCurrent(line.product_line, lineOptionsByMaterial[line.material] || ["Genérico"]).map((name) => <option key={name}>{name}</option>)}</select></label>
+          <label>{t("rollEdit.line")}<select value={line.product_line} onChange={(event) => updateLine({ product_line: event.target.value })}>{withCurrent(line.product_line, lineOptionsByMaterial[line.material] || ["Genérico"]).map((name) => <option key={name}>{name}</option>)}{line.product_line === "" && <option value="">{t("orderForm.known.noLine")}</option>}</select></label>
           <label>{t("orderForm.colorName")}<input required maxLength={120} value={line.color_name} onChange={(event) => updateLine({ color_name: event.target.value })} /></label>
           <label>{t("orderForm.colorPreview")}<input type="color" value={/^#[0-9a-f]{6}$/i.test(line.color_hex) ? line.color_hex : "#999999"} onChange={(event) => updateLine({ color_hex: event.target.value })} /></label>
           <label>HEX<input required pattern="#[0-9A-Fa-f]{6}" maxLength={7} value={line.color_hex} onChange={(event) => updateLine({ color_hex: event.target.value })} /></label>
+          </>}
           <label>{t("orderForm.quantity")}<input required type="number" inputMode="numeric" min="1" max={maxQuantity} step="1" value={line.quantity || ""} onChange={(event) => changeQuantity(event.target.value)} /><small>{t("orderForm.quantityHelp", { max: maxQuantity.toLocaleString(locale) })}</small></label>
-          <label>{t("orderForm.weight")}<input required type="number" min="0.01" max="999999" step="0.01" value={line.quantity_g} onChange={(event) => updateLine({ quantity_g: Number(event.target.value) })} /></label>
+          {!showCard && <label>{t("orderForm.weight")}<input required type="number" min="0.01" max="999999" step="0.01" value={line.quantity_g} onChange={(event) => updateLine({ quantity_g: Number(event.target.value) })} /></label>}
           <label>{t("orderForm.productPrice", { currency: orderCurrency })}<input required type="number" min="0" step="0.01" value={line.total_price} onChange={(event) => updateLine({ total_price: event.target.value === "" ? "" : Number(event.target.value) })} /><small>{t("orderForm.productPriceHelp")}</small></label>
           <output className="purchase-line-subtotal wide" aria-live="polite">{t("orderForm.lineSubtotal", {
             subtotal: displayMoney(orderCurrency, lineSubtotal({ total_price: line.total_price, unit_line_ids: line.unit_line_ids.slice(0, line.quantity) })), quantity: line.quantity.toLocaleString(locale), unit: displayMoney(orderCurrency, Number(line.total_price || 0))

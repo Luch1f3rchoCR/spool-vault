@@ -164,6 +164,9 @@ async function runMultiUnit(browser, width) {
  const switchTo = async user => { await page.evaluate(value=>localStorage.setItem('sb-spool-test-auth-token',JSON.stringify(value)), session(user)); await page.reload(); await page.getByRole('button',{name:new RegExp(`Perfil.*${user.email}`)}).waitFor(); };
  const commitBeforeLoss = width !== 390; // 390 px: the request never reached the database.
  const history = [{id:'hist-pink',roll_id:null,supplier_id:'supplier-a',supplier_name:'Shop A',brand:'Bambu Lab',material:'PLA',product_line:'PLA Basic',color_name:'Sakura Pink',color_hex:'#F2A7C3',quantity_g:1000,package_type:'refill',total_price:11500,spool_cost:0,filament_cost:11500,currency:'CRC',purchased_at:'2026-11-01'}];
+ // A roll recorded without a commercial line (stored as null) and without a purchase record.
+ const legacyRoll={id:'roll-legacy',brand:'Elegoo',material:'PETG',product_line:null,color_name:'Ocean Blue',color_hex:'#1f6fb2',initial_weight_g:1000,available_weight_g:0,low_threshold_g:200,status:'empty',currency:'CRC',price_amount:null,
+  supplier_id:null,package_type:'refill',spool_id:null,spool_cost_amount:0,filament_cost_amount:null,purchase_date:null,location:null,qr_payload:null,nfc_tag_id:null};
  let saved=null; const requests=[];
  const build = payload => {
   const p=payload.p_order, lines=p.new_rolls;
@@ -190,7 +193,7 @@ async function runMultiUnit(browser, width) {
   if(url.pathname==='/auth/v1/user') result=user;
   else if(name==='user_profiles') result={user_id:user.id,base_currency:'CRC',display_name:own?'Cuenta A':'Cuenta B'};
   else if(name==='get_tester_first_visit') result={status:'active'};
-  else if(name==='filament_rolls') result=own?saved?.rolls||[]:[];
+  else if(name==='filament_rolls') result=own?[legacyRoll,...(saved?.rolls||[])]:[];
   else if(name==='purchase_history') result=own?[...history,...(saved?.purchases||[])]:[];
   else if(name==='purchase_orders') result=own&&saved?[saved.order]:[];
   else if(name==='purchase_order_items') result=own?saved?.items||[]:[];
@@ -232,13 +235,29 @@ async function runMultiUnit(browser, width) {
  let editor=page.getByRole('dialog',{name:'Agregar filamento a la compra',exact:true});
  await editor.getByLabel('Buscar filamento conocido').fill('sakura bambu');
  await editor.getByRole('button',{name:/Usar Bambu Lab PLA Basic Sakura Pink/}).click();
+ // Recovered identity is shown as a compact card; the form keeps only this purchase's data.
+ let card=editor.getByRole('region',{name:'Sakura Pink',exact:true});
+ assert.match(await card.innerText(),/Características recuperadas[\s\S]*Bambu Lab[\s\S]*PLA[\s\S]*PLA Basic[\s\S]*#F2A7C3[\s\S]*1.?000 g c\/u/i);
+ assert.equal(await editor.getByLabel('Nombre del color').count(),0,'identity fields are not asked again');
+ assert.equal(await editor.getByLabel('HEX',{exact:true}).count(),0);
+ assert.equal(await editor.getByLabel('Peso de filamento por rollo (g)').count(),0);
+ assert.equal(await editor.getByLabel('Buscar filamento conocido').count(),0);
+ for(const field of ['Cantidad de rollos','Precio por rollo (CRC)','Presentación']) await editor.getByLabel(field).waitFor();
+ assert.equal(await editor.getByLabel('Precio por rollo (CRC)').inputValue(),'','historical price must not become the new cost');
+ assert.match(await card.locator('.known-filament-applied').innerText(),/Última compra: .*11.?500.*Shop A.*Solo es referencia/s);
+ await card.scrollIntoViewIfNeeded();
+ await page.screenshot({path:path.join(evidence,`known-card-${width}.png`)});
+ // "Editar características" reveals the same recovered values, editable.
+ await card.getByRole('button',{name:'Editar características',exact:true}).click();
  assert.equal(await editor.getByLabel('Nombre del color').inputValue(),'Sakura Pink');
  assert.equal(await editor.getByLabel('HEX',{exact:true}).inputValue(),'#F2A7C3');
  assert.equal(await editor.getByLabel('Línea').inputValue(),'PLA Basic');
- assert.equal(await editor.getByLabel('Precio por rollo (CRC)').inputValue(),'','historical price must not become the new cost');
- assert.match(await editor.locator('.known-filament-applied').innerText(),/Última compra: .*11.?500.*Shop A.*Solo es referencia/s);
- await editor.locator('.known-filament-picker').scrollIntoViewIfNeeded();
- await page.screenshot({path:path.join(evidence,`multi-unit-known-${width}.png`)});
+ assert.equal(await editor.getByLabel('Marca').inputValue(),'Bambu Lab');
+ assert.equal(await editor.getByLabel('Peso de filamento por rollo (g)').inputValue(),'1000');
+ await editor.getByLabel('Buscar filamento conocido').fill('sakura');
+ await editor.getByRole('button',{name:/Usar Bambu Lab PLA Basic Sakura Pink/}).click();
+ card=editor.getByRole('region',{name:'Sakura Pink',exact:true});
+ await card.waitFor();
  // Mobile-style editing: clearing the field must not snap back to 1 (no "13").
  const quantityInput=editor.getByLabel('Cantidad de rollos');
  await quantityInput.click(); await quantityInput.press('ControlOrMeta+a'); await quantityInput.press('Backspace');
@@ -247,6 +266,15 @@ async function runMultiUnit(browser, width) {
  assert.equal(await quantityInput.inputValue(),'3');
  await editor.getByLabel('Precio por rollo (CRC)').fill('12000');
  assert.match(await editor.locator('.purchase-line-subtotal').innerText(),/36.?000.*3 ×/s);
+ // "Cambiar filamento" clears only the identity: quantity and price typed for this purchase stay.
+ await card.getByRole('button',{name:'Cambiar filamento',exact:true}).click();
+ assert.equal(await editor.getByLabel('Buscar filamento conocido').evaluate(e=>e===document.activeElement),true);
+ assert.equal(await editor.getByLabel('Nombre del color').inputValue(),'');
+ assert.equal(await quantityInput.inputValue(),'3');
+ assert.equal(await editor.getByLabel('Precio por rollo (CRC)').inputValue(),'12000');
+ await editor.getByLabel('Buscar filamento conocido').fill('sakura');
+ await editor.getByRole('button',{name:/Usar Bambu Lab PLA Basic Sakura Pink/}).click();
+ await editor.getByRole('region',{name:'Sakura Pink',exact:true}).waitFor();
  const sizes=await editor.evaluate(e=>({width:e.clientWidth,scroll:e.scrollWidth}));
  assert.ok(sizes.scroll<=sizes.width+1,'editor with picker must fit the viewport');
  await page.screenshot({path:path.join(evidence,`multi-unit-editor-${width}.png`)});
@@ -337,14 +365,29 @@ async function runMultiUnit(browser, width) {
  await page.getByRole('button',{name:'Comprar de nuevo',exact:true}).click();
  const reorder=page.getByRole('dialog',{name:'Agregar filamento a la compra',exact:true});
  await reorder.waitFor();
- assert.equal(await reorder.getByLabel('Nombre del color').inputValue(),'Sakura Pink');
- assert.equal(await reorder.getByLabel('HEX',{exact:true}).inputValue(),'#F2A7C3');
+ const reorderCard=reorder.getByRole('region',{name:'Sakura Pink',exact:true});
+ assert.match(await reorderCard.innerText(),/Bambu Lab[\s\S]*PLA Basic[\s\S]*#F2A7C3[\s\S]*1.?000 g c\/u/);
+ assert.match(await reorderCard.locator('.known-filament-applied').innerText(),/Última compra: .*12.?000.*Multi Shop.*Solo es referencia/s,'latest purchase shown as reference');
+ assert.equal(await reorder.getByLabel('Nombre del color').count(),0);
  assert.equal(await reorder.getByLabel('Cantidad de rollos').inputValue(),'1');
  assert.equal(await reorder.getByLabel('Precio por rollo (CRC)').inputValue(),'');
  await reorder.getByRole('button',{name:'Cancelar',exact:true}).click();
  const reorderModal=page.getByRole('dialog',{name:'Mis compras',exact:true});
  await reorderModal.getByLabel('Proveedor de la orden').waitFor();
  assert.equal(await reorderModal.locator('.purchase-draft-lines > li').count(),0,'cancelling a re-purchase changes nothing');
+ // A roll recorded without a line and without purchases: nothing is invented.
+ await reorderModal.getByRole('button',{name:'Cerrar ventana'}).click();
+ await page.getByRole('button',{name:/Ocean Blue/}).first().click();
+ await page.getByRole('button',{name:'Comprar de nuevo',exact:true}).click();
+ const legacy=page.getByRole('dialog',{name:'Agregar filamento a la compra',exact:true});
+ const legacyCard=legacy.getByRole('region',{name:'Ocean Blue',exact:true});
+ assert.match(await legacyCard.innerText(),/Elegoo[\s\S]*PETG[\s\S]*Sin línea[\s\S]*#1F6FB2[\s\S]*1.?000 g c\/u/);
+ assert.match(await legacyCard.locator('.known-filament-applied').innerText(),/Sin compra registrada/);
+ await legacyCard.scrollIntoViewIfNeeded();
+ await page.screenshot({path:path.join(evidence,`known-card-legacy-${width}.png`)});
+ await legacyCard.getByRole('button',{name:'Editar características',exact:true}).click();
+ assert.equal(await legacy.getByLabel('Línea').inputValue(),'','no invented "Genérico" line');
+ await legacy.getByRole('button',{name:'Cancelar',exact:true}).click();
  assert.equal(requests.length,before);
  assert.deepEqual(errors,[]);
  console.log(`PASS ${width}px multi-unit: known filament without retyping (price not copied), 3 + 2 rolls → 5 units with stable IDs, manual split, ${commitBeforeLoss?'committed-then-lost response resolved on reload without duplicates':'uncommitted attempt survives reload and account switch, exact retry'}`);
@@ -466,7 +509,7 @@ async function runPendingSafety(browser, width) {
  await page.getByRole('button',{name:/Charcoal/}).first().click();
  await page.getByRole('button',{name:'Comprar de nuevo',exact:true}).click();
  editor=page.getByRole('dialog',{name:'Agregar filamento a la compra',exact:true});
- assert.equal(await editor.getByLabel('Nombre del color').inputValue(),'Charcoal');
+ await editor.getByRole('region',{name:'Charcoal',exact:true}).waitFor();
  await editor.getByLabel('Precio por rollo (CRC)').fill('11200');
  await editor.getByRole('button',{name:'Incluir en la compra'}).click();
  modal=purchasesDialog();

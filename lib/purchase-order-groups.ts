@@ -150,10 +150,14 @@ export function searchKnownFilaments(list: readonly KnownFilament[], query: stri
   return matches.slice(0, limit);
 }
 
-/** Identity and nominal weight only: price, spool cost, supplier and location stay as typed for this purchase. */
+/**
+ * Identity and nominal weight only: price, spool cost, presentation, supplier and
+ * location stay as typed for this purchase. A filament recorded without a
+ * commercial line keeps it empty (stored as null), never an invented "Genérico".
+ */
 export function applyKnownFilament<T extends NewOrderRoll>(line: T, filament: KnownFilament): T {
   return {
-    ...line, brand: filament.brand, material: filament.material, product_line: filament.product_line || "Genérico",
+    ...line, brand: filament.brand, material: filament.material, product_line: filament.product_line,
     color_name: filament.color_name, color_hex: filament.color_hex,
     quantity_g: filament.quantity_g > 0 ? filament.quantity_g : line.quantity_g
   };

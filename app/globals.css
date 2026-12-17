@@ -863,6 +863,19 @@ h3 {
 .known-filament-results small { margin-top: 2px; color: var(--muted); font-size: .72rem; }
 .known-filament-applied { display: flex; align-items: flex-start; gap: 8px; margin: 0; padding: 9px 10px; border-radius: 8px; background: rgba(47, 125, 95, 0.08); font-size: .85rem; line-height: 1.45; }
 .known-filament-applied svg { flex: none; margin-top: 2px; color: var(--accent); }
+.known-filament-card { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 10px 12px; margin-top: 14px; padding: 12px; border: 1px solid var(--line); border-radius: 11px; background: rgba(255, 253, 248, 0.7); min-width: 0; }
+.known-filament-swatch { width: 44px; height: 44px; border-radius: 50%; border: 1px solid var(--line); box-shadow: inset 0 0 0 3px rgba(255, 255, 255, 0.55); }
+.known-filament-card-body { min-width: 0; }
+.known-filament-card-body .eyebrow { margin: 0; }
+.known-filament-card-body h3 { margin: 2px 0 8px; font-size: 1.05rem; overflow-wrap: anywhere; }
+.known-filament-card dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 130px), 1fr)); gap: 6px 12px; margin: 0; }
+.known-filament-card dl div { min-width: 0; }
+.known-filament-card dt { color: var(--muted); font-size: .75rem; }
+.known-filament-card dd { margin: 0; font-weight: 700; overflow-wrap: anywhere; }
+.known-filament-card > .known-filament-applied, .known-filament-card-actions { grid-column: 1 / -1; }
+.known-filament-card-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.known-filament-card-actions button { display: inline-flex; align-items: center; gap: 6px; }
+@media (min-width: 640px) { .known-filament-card-actions .secondary-action { width: auto; } }
 .purchase-pending { margin-bottom: 14px; padding: 13px; border: 1px solid var(--gold); border-radius: 11px; background: rgba(201, 133, 43, 0.08); }
 .purchase-pending h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: 1rem; }
 .purchase-pending p { margin: 0 0 10px; line-height: 1.5; overflow-wrap: anywhere; }
