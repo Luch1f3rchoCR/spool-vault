@@ -161,6 +161,10 @@ El alcance y las condiciones para ampliar el piloto se mantienen en [Clientes y 
 - [x] Permitir registrar una compra faltante para un rollo ya creado, sin inventar ni reescribir historial.
 - [x] Exponer “Corregir compra” y “Registrar compra faltante” desde el detalle del filamento.
 - [x] Marcar visiblemente los rollos cuyo costo está incompleto y guiarlos a su corrección.
+- [x] SIP-01a: cantidad de rollos por línea, precio por rollo y subtotal; cada unidad sigue siendo un rollo físico independiente.
+- [x] SIP-01a: reutilizar un filamento conocido (derivado de rollos y compras) y «Comprar de nuevo» desde el rollo, sin copiar precios.
+- [x] SIP-01a: recuperar una orden sin confirmar tras recarga o cambio de cuenta, sin duplicarla.
+- [ ] FIL-01: catálogo personal de filamentos (perfil reutilizable, familias, procedencia del HEX) — `DRAFT` en `docs/specs/SIP-01-smart-inventory-purchasing.md`.
 
 ## Multimoneda y perfil
 

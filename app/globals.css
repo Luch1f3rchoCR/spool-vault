@@ -845,6 +845,30 @@ h3 {
 .purchase-line-editor-fields { border: 0; padding: 0; margin: 16px 0; min-width: 0; }
 .purchase-line-editor-fields small { color: var(--muted); }
 .purchase-line-editor-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 10px; margin-top: 20px; }
+/* SIP-01a · multi-unit lines, known filaments and pending recovery (existing tokens only). */
+.purchase-draft-price { display: grid; justify-items: end; gap: 2px; }
+.purchase-draft-price small { color: var(--muted); font-size: .72rem; font-weight: 400; }
+.purchase-draft-quantity { color: var(--accent); font-weight: 800; }
+.purchase-line-subtotal { display: block; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-weight: 700; overflow-wrap: anywhere; }
+.known-filament-picker { display: grid; gap: 8px; margin-top: 14px; padding: 12px; border: 1px solid var(--line); border-radius: 11px; background: rgba(255, 253, 248, 0.7); min-width: 0; }
+.known-filament-picker > label { display: grid; gap: 6px; font-weight: 700; }
+.known-filament-picker > label > span { display: inline-flex; align-items: center; gap: 6px; }
+.known-filament-picker > label input { min-height: 44px; }
+.known-filament-picker > small { color: var(--muted); }
+.known-filament-results { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 7px; }
+.known-filament-results button { display: grid; grid-template-columns: 22px minmax(0, 1fr); align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 8px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--proper-paper); color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.known-filament-results button:hover, .known-filament-results button:focus-visible { border-color: var(--accent); background: rgba(47, 125, 95, 0.08); }
+.known-filament-results button > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.known-filament-results strong, .known-filament-results small { display: block; }
+.known-filament-results small { margin-top: 2px; color: var(--muted); font-size: .72rem; }
+.known-filament-applied { display: flex; align-items: flex-start; gap: 8px; margin: 0; padding: 9px 10px; border-radius: 8px; background: rgba(47, 125, 95, 0.08); font-size: .85rem; line-height: 1.45; }
+.known-filament-applied svg { flex: none; margin-top: 2px; color: var(--accent); }
+.purchase-pending { margin-bottom: 14px; padding: 13px; border: 1px solid var(--gold); border-radius: 11px; background: rgba(201, 133, 43, 0.08); }
+.purchase-pending h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: 1rem; }
+.purchase-pending p { margin: 0 0 10px; line-height: 1.5; overflow-wrap: anywhere; }
+.purchase-pending-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
+.purchase-pending-note { margin: 0 0 12px; padding: 9px 10px; border-radius: 8px; background: rgba(201, 133, 43, 0.08); font-size: .85rem; line-height: 1.45; }
+.allocation-preview > p.allocation-note { color: var(--muted); font-weight: 400; }
 
 .purchase-order-step {
   min-width: 0;
