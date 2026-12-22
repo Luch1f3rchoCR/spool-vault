@@ -8,11 +8,15 @@ import { supplyShortages, type Supply } from "@/lib/supplies";
 import { ModalFrame } from "@/components/modal-frame";
 import { ProductionCostBreakdown } from "@/components/production-cost-breakdown";
 import { ProductionHistory } from "@/components/production-history";
+import { MaterialRequirement, materialOverall, rowsTotal, type AllocationRow } from "@/components/material-check";
+import { MAX_RUN_FILAMENT_ENTRIES, checkRoll, gramsByRoll, sameFilament, type RollCheck } from "@/lib/production-plan";
 import { PrinterManager, type PrinterValues } from "@/components/printer-manager";
 import {
   AlertTriangle,
+  CheckCircle2,
   Boxes,
   ChevronLeft,
+  ClipboardCheck,
   Clock3,
   FileBox,
   FolderKanban,
@@ -317,11 +321,13 @@ function ProductionRunForm({
   profile,
   printers,
   isSaving,
+  initialStage = "record",
   onCancel,
   onSave
 }: {
   language: AppLanguage;
   supplies: Supply[];
+  initialStage?: "plan" | "record";
   project: PrintProject;
   requirements: ProjectFilamentRequirement[];
   components: ProjectComponent[];
@@ -346,19 +352,26 @@ function ProductionRunForm({
   const [saleAmount, setSaleAmount] = useState("");
   const [saleCurrency, setSaleCurrency] = useState(baseCurrency);
   const [notes, setNotes] = useState("");
-  const [usages, setUsages] = useState(() => Object.fromEntries(requirements.map((item) => [item.id, {
+  // PROD-SAFE-01: "plan" checks material before printing (no inventory change);
+  // "record" confirms the real grams of each roll when the print is closed.
+  const [stage, setStage] = useState<"plan" | "record">(initialStage);
+  // One or more rolls per requirement; each row becomes one filament entry of the run.
+  const [usages, setUsages] = useState<Record<string, AllocationRow[]>>(() => Object.fromEntries(requirements.map((item) => [item.id, [{
+    key: crypto.randomUUID(),
     roll_id: item.preferred_roll_id ?? "",
     grams_used: String(Number(item.planned_grams))
-  }])));
+  }]])));
   const [componentUsage, setComponentUsage] = useState(() => Object.fromEntries(components.map((item) => [item.id, String(Number(item.quantity))])));
 
   function applyQuantity(nextQuantity: number) {
     const safeQuantity = Math.max(1, nextQuantity || 1);
     setQuantity(safeQuantity);
-    setUsages(Object.fromEntries(requirements.map((item) => [item.id, {
-      roll_id: usages[item.id]?.roll_id || item.preferred_roll_id || "",
+    // Recalculate from the recipe: keep the first roll with the full grams; the check suggests a new split if needed.
+    setUsages(Object.fromEntries(requirements.map((item) => [item.id, [{
+      key: usages[item.id]?.[0]?.key ?? crypto.randomUUID(),
+      roll_id: usages[item.id]?.[0]?.roll_id || item.preferred_roll_id || "",
       grams_used: String(Number(item.planned_grams) * safeQuantity)
-    }])));
+    }]])));
     setComponentUsage(Object.fromEntries(components.map((item) => [item.id, String(Number(item.quantity) * safeQuantity)])));
   }
 
@@ -373,17 +386,47 @@ function ProductionRunForm({
   const previewTotals = new Map<string, number>();
   let incompleteFilamentCosts = 0;
 
+  const allRows = requirements.flatMap((requirement) => (usages[requirement.id] ?? []).map((row) => ({ requirement, row })));
+  const plannedByRoll = gramsByRoll(allRows.map(({ row }) => ({ roll_id: row.roll_id, grams: Number(row.grams_used) })));
+  const rollChecks = new Map<string, RollCheck>();
+  plannedByRoll.forEach((grams, rollId) => {
+    const roll = rolls.find((item) => item.id === rollId);
+    if (roll) rollChecks.set(rollId, checkRoll(roll, grams));
+  });
   requirements.forEach((requirement) => {
-    const usage = usages[requirement.id];
-    const roll = rolls.find((item) => item.id === usage?.roll_id);
-    const grams = Number(usage?.grams_used || 0);
-    if (!roll || grams <= 0) {
-      shortageMessages.push(t("printRun.missingRoll", { name: requirement.color_name }));
-      return;
-    }
-    if (grams > Number(roll.available_weight_g)) shortageMessages.push(t("printRun.rollShortage", { name: roll.color_name, grams: (grams - Number(roll.available_weight_g)).toLocaleString(locale) }));
-    if (roll.filament_cost_amount == null || Number(roll.initial_weight_g) <= 0) incompleteFilamentCosts += 1;
-    else previewTotals.set(roll.currency, (previewTotals.get(roll.currency) ?? 0) + Number(roll.filament_cost_amount) / Number(roll.initial_weight_g) * grams);
+    const rows = usages[requirement.id] ?? [];
+    const chosen = rows.map((row) => row.roll_id).filter(Boolean);
+    if (new Set(chosen).size !== chosen.length) shortageMessages.push(t("printRun.duplicateRoll", { name: requirement.label || requirement.color_name }));
+    rows.forEach((row) => {
+      const roll = rolls.find((item) => item.id === row.roll_id);
+      const grams = Number(row.grams_used || 0);
+      if (!roll || !(grams > 0)) {
+        shortageMessages.push(t("printRun.missingRoll", { name: requirement.color_name }));
+        return;
+      }
+      if (roll.filament_cost_amount == null || Number(roll.initial_weight_g) <= 0) incompleteFilamentCosts += 1;
+      else previewTotals.set(roll.currency, (previewTotals.get(roll.currency) ?? 0) + Number(roll.filament_cost_amount) / Number(roll.initial_weight_g) * grams);
+    });
+  });
+  // The balance is validated per roll across every requirement, as the server does.
+  rollChecks.forEach((check) => {
+    const roll = rolls.find((item) => item.id === check.roll_id);
+    if (roll && check.state === "short") shortageMessages.push(t("printRun.rollShortage", { name: roll.color_name, grams: check.shortBy.toLocaleString(locale) }));
+  });
+  if (allRows.length > MAX_RUN_FILAMENT_ENTRIES) shortageMessages.push(t("printRun.tooManyRolls", { max: MAX_RUN_FILAMENT_ENTRIES }));
+  const requirementState = requirements.map((requirement) => {
+    const rows = usages[requirement.id] ?? [];
+    const required = Number(requirement.planned_grams) * quantity;
+    const rowChecks = rows.map((row) => rollChecks.get(row.roll_id));
+    return {
+      missing: rowsTotal(rows) + 0.004 < required,
+      short: rowChecks.some((check) => check?.state === "short"),
+      attention: rowChecks.some((check) => check?.state === "exhausts" || check?.state === "low")
+        || rows.some((row) => { const roll = rolls.find((item) => item.id === row.roll_id); return Boolean(roll && !sameFilament(roll, requirement)); })
+    };
+  });
+  const overall = materialOverall({
+    missing: requirementState.some((item) => item.missing), short: requirementState.some((item) => item.short), attention: requirementState.some((item) => item.attention)
   });
 
   components.forEach((component) => {
@@ -425,6 +468,7 @@ function ProductionRunForm({
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (stage === "plan") { setStage("record"); return; }
     if (shortageMessages.length) return;
     const saved = await onSave({
       project_id: project.id,
@@ -438,10 +482,10 @@ function ProductionRunForm({
       sale_amount: parsedSale,
       sale_currency: parsedSale == null ? null : saleCurrency,
       notes: notes.trim(),
-      filaments: requirements.map((item) => ({
-        requirement_id: item.id,
-        roll_id: usages[item.id].roll_id,
-        grams_used: Number(usages[item.id].grams_used)
+      filaments: allRows.map(({ requirement, row }) => ({
+        requirement_id: requirement.id,
+        roll_id: row.roll_id,
+        grams_used: Number(row.grams_used)
       })),
       components: components.filter(item => Number(componentUsage[item.id]) > 0).map((item) => ({
         component_id: item.id,
@@ -453,22 +497,38 @@ function ProductionRunForm({
 
   return (
     <form lang={language} className="project-form production-run-form" onSubmit={submit} aria-busy={isSaving}>
-      <div className="project-form-head"><button type="button" onClick={onCancel} disabled={isSaving}><ChevronLeft size={17} />{t("printRun.back")}</button><div><p className="eyebrow">{t("printRun.eyebrow")}</p><h3>{project.name}</h3></div></div>
-      <p className="project-mode-note">{t("printRun.help")}</p>
-      <div className="form-grid project-main-fields">
+      <div className="project-form-head"><button type="button" onClick={stage === "record" && initialStage === "plan" ? () => setStage("plan") : onCancel} disabled={isSaving}><ChevronLeft size={17} />{t("printRun.back")}</button><div><p className="eyebrow">{t(stage === "plan" ? "materialCheck.eyebrow" : "printRun.eyebrow")}</p><h3>{project.name}</h3></div></div>
+      <p className="project-mode-note">{t(stage === "plan" ? "materialCheck.help" : "printRun.help")}</p>
+      {stage === "plan" ? <div className="form-grid project-main-fields">
+        <label>{t("materialCheck.quantity")}<input required type="number" min="1" value={quantity} disabled={isSaving} onChange={(event) => applyQuantity(Number(event.target.value))} /></label>
+      </div> : <div className="form-grid project-main-fields">
         <label>{t("printRun.date")}<input required type="date" value={producedAt} disabled={isSaving} onChange={(event) => setProducedAt(event.target.value)} /></label>
         <label>{t("printRun.produced")}<input required type="number" min="1" value={quantity} disabled={isSaving} onChange={(event) => applyQuantity(Number(event.target.value))} /></label>
         <label>{t("printRun.result")}<select value={status} disabled={isSaving} onChange={(event) => setStatus(event.target.value as ProductionRunStatus)}><option value="completed">{t("production.completed")}</option><option value="partial">{t("production.partial")}</option><option value="failed">{t("printRun.failed")}</option></select></label>
         <label>{t("printRun.minutes")}<input type="number" min="0" value={actualMinutes} disabled={isSaving} placeholder="300" onChange={(event) => setActualMinutes(event.target.value)} /></label>
         <label className="wide">{t("printRun.printer")}<select value={printerId} disabled={isSaving} onChange={(event) => setPrinterId(event.target.value)}><option value="">{t("printRun.profileRate")}</option>{printers.filter((printer) => printer.is_active).map((printer) => <option key={printer.id} value={printer.id}>{printer.name}{printer.model ? ` · ${printer.model}` : ""}</option>)}</select></label>
-      </div>
+      </div>}
 
-      <section className="project-recipe-section"><div className="section-head"><div><p className="eyebrow">{t("printRun.consumption")}</p><h3>{t("printRun.rolls")}</h3></div></div>{requirements.map((requirement) => {
-        const usage = usages[requirement.id];
-        const candidates = rolls.filter((roll) => roll.status !== "archived" && roll.material === requirement.material);
-        return <div className="run-usage-row" key={requirement.id}><span className="mini-swatch" style={{ backgroundColor: requirement.color_hex }} /><div><strong>{requirement.label || requirement.color_name}</strong><small>{t("printRun.recipeGrams", { grams: Number(requirement.planned_grams).toLocaleString(locale) })}</small></div><label>{t("printRun.roll")}<select value={usage?.roll_id ?? ""} disabled={isSaving} onChange={(event) => setUsages((current) => ({ ...current, [requirement.id]: { ...current[requirement.id], roll_id: event.target.value } }))}><option value="">{t("recipeForm.choose")}</option>{candidates.map((roll) => <option key={roll.id} value={roll.id}>{roll.color_name} · {Math.round(Number(roll.available_weight_g)).toLocaleString(locale)} g</option>)}</select></label><label>{t("printRun.actualGrams")}<input required type="number" min="0.01" step="0.01" value={usage?.grams_used ?? ""} disabled={isSaving} onChange={(event) => setUsages((current) => ({ ...current, [requirement.id]: { ...current[requirement.id], grams_used: event.target.value } }))} /></label></div>;
-      })}</section>
+      <section className="project-recipe-section material-check" aria-labelledby="material-check-title">
+        <div className="section-head"><div><p className="eyebrow">{t(stage === "plan" ? "materialCheck.sectionEyebrow" : "printRun.consumption")}</p><h3 id="material-check-title">{t(stage === "plan" ? "materialCheck.title" : "printRun.rolls")}</h3></div></div>
+        <p className={`material-overall state-${overall}`} role="status">
+          {overall === "ready" ? <CheckCircle2 size={17} aria-hidden="true" /> : <AlertTriangle size={17} aria-hidden="true" />}
+          <span><strong>{t(`materialCheck.overall.${overall}`)}</strong> {t(stage === "plan" ? "materialCheck.planNote" : "materialCheck.recordNote")}</span>
+        </p>
+        {requirements.map((requirement) => {
+          const rows = usages[requirement.id] ?? [];
+          const reservedElsewhere = gramsByRoll(allRows.filter((item) => item.requirement.id !== requirement.id).map(({ row }) => ({ roll_id: row.roll_id, grams: Number(row.grams_used) })));
+          return <MaterialRequirement key={requirement.id} language={language} stage={stage} requirement={requirement}
+            required={Number(requirement.planned_grams) * quantity} rows={rows} rolls={rolls} reservedElsewhere={reservedElsewhere} checks={rollChecks}
+            entryCapacity={MAX_RUN_FILAMENT_ENTRIES - (allRows.length - rows.length)} disabled={isSaving}
+            onChange={(next) => setUsages((current) => ({ ...current, [requirement.id]: next }))} />;
+        })}
+      </section>
 
+      {stage === "plan" ? <div className="material-plan-actions">
+        <button className="secondary-action" type="button" onClick={onCancel} disabled={isSaving}>{t("materialCheck.close")}</button>
+        <button className="primary-action" type="submit" disabled={isSaving}><ClipboardCheck size={18} />{t("materialCheck.continue")}</button>
+      </div> : <>
       {components.length > 0 && <section className="project-recipe-section"><div className="section-head"><div><p className="eyebrow">{t("printRun.extras")}</p><h3>{t("printRun.usedSupplies")}</h3></div></div>{components.map((component) => <div className="run-component-row" key={component.id}><div><strong>{component.name}</strong><small>{displayMoney(component.currency, component.supply_id ? supplies.find(s=>s.id===component.supply_id)?.unit_cost ?? 0 : component.unit_cost)} / {component.unit}{component.supply_id ? " · " + t("printRun.deductsStock") : " · " + t("printRun.manualExtra")}</small></div><label>{t("recipeForm.quantity")}<input required type="number" min="0" step="0.001" value={componentUsage[component.id] ?? ""} disabled={isSaving} onChange={(event) => setComponentUsage((current) => ({ ...current, [component.id]: event.target.value }))} /></label></div>)}</section>}
 
       <section className="project-recipe-section run-operating-costs">
@@ -492,6 +552,7 @@ function ProductionRunForm({
       {shortageMessages.length > 0 && <div className="run-blockers"><strong>{t("printRun.blocked")}</strong>{shortageMessages.map((message) => <span key={message}>{message}</span>)}</div>}
       <label className="project-run-notes">{t("printRun.notes")}<textarea maxLength={1000} value={notes} disabled={isSaving} placeholder={t("printRun.notesExample")} onChange={(event) => setNotes(event.target.value)} /></label>
       <button className="primary-action" type="submit" disabled={isSaving || shortageMessages.length > 0}><PackageCheck size={18} />{t(isSaving ? "printRun.saving" : "printRun.save")}</button>
+      </>}
     </form>
   );
 }
@@ -528,6 +589,8 @@ export function ProjectsModal({
   const [showCreate, setShowCreate] = useState(false);
   const [variantSource, setVariantSource] = useState<PrintProject | null>(null);
   const [showPrinters, setShowPrinters] = useState(false);
+  // PROD-SAFE-01: the run form opens in "plan" (material check) or "record" mode.
+  const [runStage, setRunStage] = useState<"plan" | "record">("record");
   const [runProjectId, setRunProjectId] = useState("");
   const [quotationEntry, setQuotationEntry] = useState<{ projectId?: string } | null>(null);
   const quoteOpener = useRef<HTMLButtonElement>(null);
@@ -559,7 +622,7 @@ export function ProjectsModal({
         ) : showCreate ? (
           <ProjectForm language={language} supplies={supplies} key={variantSource?.id ?? "new"} sourceName={variantSource?.name} initialValues={variantSource ? createVariantDraft(variantSource, requirements, components, rolls) : undefined} rolls={rolls} baseCurrency={baseCurrency} isSaving={isSavingProject} onCancel={() => { setShowCreate(false); setVariantSource(null); }} onCreate={onCreateProject} />
         ) : runProject ? (
-          <ProductionRunForm language={language} supplies={supplies} project={runProject} requirements={requirements.filter((item) => item.project_id === runProject.id).sort((a, b) => a.position - b.position)} components={components.filter((item) => item.project_id === runProject.id).sort((a, b) => a.position - b.position)} rolls={rolls} baseCurrency={baseCurrency} profile={profile} printers={printers} isSaving={isSavingRun} onCancel={() => setRunProjectId("")} onSave={onCompleteRun} />
+          <ProductionRunForm key={`${runProject.id}-${runStage}`} initialStage={runStage} language={language} supplies={supplies} project={runProject} requirements={requirements.filter((item) => item.project_id === runProject.id).sort((a, b) => a.position - b.position)} components={components.filter((item) => item.project_id === runProject.id).sort((a, b) => a.position - b.position)} rolls={rolls} baseCurrency={baseCurrency} profile={profile} printers={printers} isSaving={isSavingRun} onCancel={() => { setRunProjectId(""); setRunStage("record"); }} onSave={onCompleteRun} />
         ) : (
           <>
             <div className="project-summary">
@@ -595,6 +658,7 @@ export function ProjectsModal({
                       <button className="primary" type="button" onClick={() => setRunProjectId(project.id)}><Printer size={16} />{t("production.record")}</button>
                       <button type="button" onClick={() => { setVariantSource(project); setShowCreate(true); }}><Save size={16} />{t("projects.variant")}</button>
                       {renderQuotation && <button type="button" onClick={(event) => openQuotation(event.currentTarget, project.id)}><ReceiptText size={16} />{t("projects.addQuote")}</button>}
+                      <button type="button" onClick={() => { setRunStage("plan"); setRunProjectId(project.id); }}><ClipboardCheck size={16} />{t("materialCheck.open")}</button>
                       {project.file_path && <button type="button" onClick={() => void onOpenFile(project)}><FileBox size={16} />{project.file_name || t("projects.file")}</button>}
                     </div>
                   </div>
