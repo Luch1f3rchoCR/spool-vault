@@ -48,4 +48,6 @@ sql(file("supabase/tests/filament_print_profiles.sql"));
 console.log("PASS print settings, revision history, isolation, rejection and retry checks");
 sql(file("supabase/tests/inventory_value_summary.sql"));
 console.log("PASS joint historical inventory valuation, moving averages, date completion, isolation and retry checks");
+sql(file("supabase/tests/project_commercial_terms.sql"));
+console.log("PASS project commercial terms: owner update, retry, RLS isolation and domain rejections");
 console.log(sql("select count(*) as remaining_test_users from auth.users;"));

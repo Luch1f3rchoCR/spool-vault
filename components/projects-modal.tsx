@@ -9,6 +9,9 @@ import { ModalFrame } from "@/components/modal-frame";
 import { ProductionCostBreakdown } from "@/components/production-cost-breakdown";
 import { ProductionHistory } from "@/components/production-history";
 import { PrinterManager, type PrinterValues } from "@/components/printer-manager";
+import { estimateOperatingCosts, runProfit, summarizeRunCosts } from "@/lib/run-costs";
+import { CommercialSheetPanel, type CommercialTermsValues } from "@/components/commercial-sheet-panel";
+import { buildProjectExport, productionCsv, recipesCsv } from "@/lib/project-export";
 import {
   AlertTriangle,
   Boxes,
@@ -23,7 +26,9 @@ import {
   Save,
   Trash2,
   TrendingUp,
-  X
+  X,
+  Calculator,
+  Download
 } from "lucide-react";
 import type {
   FilamentRoll,
@@ -80,7 +85,17 @@ type Props = {
   onCompleteRun: (values: ProductionRunValues) => Promise<boolean>;
   onSavePrinter: (values: PrinterValues) => Promise<boolean>;
   onOpenFile: (project: PrintProject) => Promise<void>;
+  onSaveCommercialTerms?: (projectId: string, values: CommercialTermsValues) => Promise<boolean>;
+  isSavingCommercial?: boolean;
 };
+
+function download(name: string, content: string, type: string) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  const a = document.createElement("a");
+  a.href = url; a.download = name; a.rel = "noopener";
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 type RequirementDraft = { key: string; roll_id: string; planned_grams: string; label: string };
 type ComponentDraft = {
@@ -116,31 +131,6 @@ function duration(minutes: number | null, language = defaultLanguage) {
   return `${hours} h${remaining ? ` ${remaining} min` : ""}`;
 }
 
-function totalsByCurrency(
-  filaments: ProductionRunFilament[],
-  components: ProductionRunComponent[],
-  operatingCosts?: ProductionRunCost
-) {
-  const totals = new Map<string, number>();
-  filaments.forEach((line) => {
-    if (line.currency && line.cost_amount != null) {
-      totals.set(line.currency, (totals.get(line.currency) ?? 0) + Number(line.cost_amount));
-    }
-  });
-  components.forEach((line) => {
-    totals.set(line.currency, (totals.get(line.currency) ?? 0) + Number(line.cost_amount));
-  });
-  if (operatingCosts) {
-    const total = [
-      operatingCosts.electricity_cost_amount,
-      operatingCosts.machine_cost_amount,
-      operatingCosts.labor_cost_amount,
-      operatingCosts.failure_cost_amount
-    ].reduce<number>((sum, value) => sum + (value == null ? 0 : Number(value)), 0);
-    if (total > 0) totals.set(operatingCosts.currency, (totals.get(operatingCosts.currency) ?? 0) + total);
-  }
-  return totals;
-}
 
 function ProjectForm({
   supplies,
@@ -397,20 +387,18 @@ function ProductionRunForm({
   });
 
   const selectedPrinter = printers.find((printer) => printer.id === printerId);
-  const resolvedPower = selectedPrinter?.average_power_w ?? profile.printer_average_power_w;
-  const resolvedMachineRate = selectedPrinter?.machine_cost_per_hour ?? profile.machine_cost_per_hour;
   const costCurrency = profile.production_cost_currency || baseCurrency;
-  const printerCurrencyMismatch = selectedPrinter?.machine_cost_per_hour != null && selectedPrinter.machine_cost_currency !== costCurrency;
+  const operating = estimateOperatingCosts({
+    printerHours: actualMinutes === "" ? null : Number(actualMinutes) / 60,
+    laborHours: actualLaborMinutes === "" ? null : Number(actualLaborMinutes) / 60,
+    profile: { ...profile, production_cost_currency: costCurrency },
+    printer: selectedPrinter,
+  });
+  const printerCurrencyMismatch = operating.printerCurrencyMismatch;
   if (printerCurrencyMismatch) shortageMessages.push(t("printRun.printerCurrencyMismatch"));
-  const actualHours = actualMinutes === "" ? null : Number(actualMinutes) / 60;
-  const laborHours = actualLaborMinutes === "" ? null : Number(actualLaborMinutes) / 60;
-  const electricityCost = actualHours == null
-    || profile.electricity_price_per_kwh == null
-    || resolvedPower == null
-    ? null
-    : actualHours * (Number(resolvedPower) / 1000) * Number(profile.electricity_price_per_kwh);
-  const machineCost = actualHours == null || printerCurrencyMismatch ? null : actualHours * Number(resolvedMachineRate);
-  const laborCost = laborHours == null ? null : laborHours * Number(profile.labor_cost_per_hour);
+  const electricityCost = operating.electricity;
+  const machineCost = operating.machine;
+  const laborCost = operating.labor;
   const failureCost = Number(failureCostAmount || 0);
   [electricityCost, machineCost, laborCost, failureCost].forEach((value) => {
     if (value != null && value > 0) previewTotals.set(costCurrency, (previewTotals.get(costCurrency) ?? 0) + value);
@@ -418,8 +406,8 @@ function ProductionRunForm({
   const hasIncompleteOperatingCosts = electricityCost == null || machineCost == null || laborCost == null;
 
   const parsedSale = saleAmount === "" ? null : Number(saleAmount);
-  const comparableCost = previewTotals.size === 1 && previewTotals.has(saleCurrency) && incompleteFilamentCosts === 0 && !hasIncompleteOperatingCosts
-    ? previewTotals.get(saleCurrency) ?? null
+  const comparableCost = incompleteFilamentCosts === 0 && !hasIncompleteOperatingCosts && [...previewTotals.keys()].every((currency) => currency === saleCurrency)
+    ? previewTotals.get(saleCurrency) ?? 0
     : null;
   const profit = parsedSale == null || comparableCost == null ? null : parsedSale - comparableCost;
 
@@ -519,6 +507,8 @@ export function ProjectsModal({
   onCreateProject,
   onCompleteRun,
   onSavePrinter,
+  onSaveCommercialTerms,
+  isSavingCommercial = false,
   onOpenFile,
   language = defaultLanguage
 }: Props) {
@@ -530,6 +520,18 @@ export function ProjectsModal({
   const [showPrinters, setShowPrinters] = useState(false);
   const [runProjectId, setRunProjectId] = useState("");
   const [quotationEntry, setQuotationEntry] = useState<{ projectId?: string } | null>(null);
+  const [sheetProjectId, setSheetProjectId] = useState("");
+
+  function exportData(kind: "json" | "production" | "recipes") {
+    const exp = buildProjectExport({
+      exportedAt: new Date().toISOString(), projects, requirements, components, runs, runFilaments, runComponents, runCosts, printers,
+      rates: profile as unknown as Record<string, unknown>,
+    });
+    const day = new Date().toISOString().slice(0, 10);
+    if (kind === "json") download(`proper-proyectos-${day}.json`, JSON.stringify(exp, null, 2), "application/json");
+    else if (kind === "production") download(`proper-produccion-${day}.csv`, "\uFEFF" + productionCsv(exp), "text/csv;charset=utf-8");
+    else download(`proper-recetas-${day}.csv`, "\uFEFF" + recipesCsv(exp), "text/csv;charset=utf-8");
+  }
   const quoteOpener = useRef<HTMLButtonElement>(null);
   const quote = quotationEntry && renderQuotation?.(quotationEntry.projectId, () => {
     setQuotationEntry(null);
@@ -542,13 +544,14 @@ export function ProjectsModal({
   }
 
   const runProject = projects.find((project) => project.id === runProjectId);
+  const sheetProject = projects.find((project) => project.id === sheetProjectId);
   const sortedProjects = [...projects].sort((a, b) => b.created_at.localeCompare(a.created_at));
   const sortedRuns = [...runs].sort((a, b) => b.produced_at.localeCompare(a.produced_at) || b.created_at.localeCompare(a.created_at));
 
   const projectsPanel = (
     <ModalFrame lang={language} title={t("projects")} titleId="projects-title" eyebrow={t("nav.production")} closeLabel={t("projects.close")} className="projects-modal"
       busy={isSavingProject || isSavingRun || isSavingPrinter} onClose={onClose}
-      viewKey={showPrinters ? "printers" : showCreate ? "create" : runProjectId || "list"}>
+      viewKey={showPrinters ? "printers" : showCreate ? "create" : runProjectId || (sheetProjectId ? "sheet-" + sheetProjectId : "list")}>
         <p className="spool-operation-note" role="status">
           {statusMessage && <>{language === "en" && <>{t("account.originalMessage")} </>}<span lang="">{statusMessage}</span></>}
         </p>
@@ -558,6 +561,12 @@ export function ProjectsModal({
           <PrinterManager language={language} printers={printers} profile={profile} isSaving={isSavingPrinter} onBack={() => setShowPrinters(false)} onSave={onSavePrinter} />
         ) : showCreate ? (
           <ProjectForm language={language} supplies={supplies} key={variantSource?.id ?? "new"} sourceName={variantSource?.name} initialValues={variantSource ? createVariantDraft(variantSource, requirements, components, rolls) : undefined} rolls={rolls} baseCurrency={baseCurrency} isSaving={isSavingProject} onCancel={() => { setShowCreate(false); setVariantSource(null); }} onCreate={onCreateProject} />
+        ) : sheetProject ? (
+          <CommercialSheetPanel language={language} project={sheetProject} supplies={supplies}
+            requirements={requirements} components={components} rolls={rolls} profile={profile}
+            runs={runs} runFilaments={runFilaments} runComponents={runComponents} runCosts={runCosts}
+            canSave={mode === "authenticated" && !!onSaveCommercialTerms} isSaving={isSavingCommercial}
+            onBack={() => setSheetProjectId("")} onSave={onSaveCommercialTerms} />
         ) : runProject ? (
           <ProductionRunForm language={language} supplies={supplies} project={runProject} requirements={requirements.filter((item) => item.project_id === runProject.id).sort((a, b) => a.position - b.position)} components={components.filter((item) => item.project_id === runProject.id).sort((a, b) => a.position - b.position)} rolls={rolls} baseCurrency={baseCurrency} profile={profile} printers={printers} isSaving={isSavingRun} onCancel={() => setRunProjectId("")} onSave={onCompleteRun} />
         ) : (
@@ -571,9 +580,14 @@ export function ProjectsModal({
             </div>
 
             <div className="project-list">
-              {renderQuotation && (
+              {(renderQuotation || projects.length > 0) && (
                 <div className="project-card-actions">
-                  <button type="button" onClick={(event) => openQuotation(event.currentTarget)}><ReceiptText size={16} />{t("projects.quotes")}</button>
+                  {renderQuotation && <button type="button" onClick={(event) => openQuotation(event.currentTarget)}><ReceiptText size={16} />{t("projects.quotes")}</button>}
+                  {projects.length > 0 && <>
+                    <button type="button" onClick={() => exportData("json")}><Download size={16} />{t("export.json")}</button>
+                    <button type="button" onClick={() => exportData("production")}><Download size={16} />{t("export.production")}</button>
+                    <button type="button" onClick={() => exportData("recipes")}><Download size={16} />{t("export.recipes")}</button>
+                  </>}
                 </div>
               )}
               {sortedProjects.length ? sortedProjects.map((project) => {
@@ -594,6 +608,7 @@ export function ProjectsModal({
                     <div className="project-card-actions">
                       <button className="primary" type="button" onClick={() => setRunProjectId(project.id)}><Printer size={16} />{t("production.record")}</button>
                       <button type="button" onClick={() => { setVariantSource(project); setShowCreate(true); }}><Save size={16} />{t("projects.variant")}</button>
+                      <button type="button" onClick={() => setSheetProjectId(project.id)}><Calculator size={16} />{t("commercial.open")}</button>
                       {renderQuotation && <button type="button" onClick={(event) => openQuotation(event.currentTarget, project.id)}><ReceiptText size={16} />{t("projects.addQuote")}</button>}
                       {project.file_path && <button type="button" onClick={() => void onOpenFile(project)}><FileBox size={16} />{project.file_name || t("projects.file")}</button>}
                     </div>
@@ -613,13 +628,10 @@ export function ProjectsModal({
                     const filamentLines = runFilaments.filter((line) => line.run_id === run.id);
                     const componentLines = runComponents.filter((line) => line.run_id === run.id);
                     const operatingCosts = runCosts.find((cost) => cost.run_id === run.id);
-                    const totals = totalsByCurrency(filamentLines, componentLines, operatingCosts);
-                    const incomplete = filamentLines.some((line) => line.cost_amount == null)
-                      || !operatingCosts
-                      || operatingCosts.electricity_cost_amount == null
-                      || operatingCosts.machine_cost_amount == null
-                      || operatingCosts.labor_cost_amount == null;
-                    const comparable = run.sale_amount != null && run.sale_currency && totals.size === 1 && totals.has(run.sale_currency) && !incomplete ? totals.get(run.sale_currency) ?? null : null;
+                    const summary = summarizeRunCosts(filamentLines, componentLines, operatingCosts);
+                    const totals = summary.totals;
+                    const incomplete = summary.incomplete;
+                    const profit = runProfit(run, summary);
                     const date = language === "es" ? run.produced_at :
                       formatDate(run.produced_at, language, { dateStyle: "medium" }) ?? t("dateUnavailable");
                     const quantity = t(Number(run.quantity) === 1 ? "production.unitOne" : "production.unitMany", {
@@ -640,7 +652,7 @@ export function ProjectsModal({
                         <small>{t(incomplete ? "projects.subtotal" : "projects.cost")}</small>
                         {Array.from(totals.entries()).map(([currency, total]) => <span key={currency}>{displayMoney(currency, total)}</span>)}
                         {run.sale_amount != null && <strong>{t("projects.sale", { amount: displayMoney(run.sale_currency || baseCurrency, run.sale_amount) })}</strong>}
-                        {comparable != null && <small>{t("projects.profit", { amount: displayMoney(run.sale_currency || baseCurrency, Number(run.sale_amount) - comparable) })}</small>}
+                        {profit != null && <small>{t("projects.profit", { amount: displayMoney(run.sale_currency || baseCurrency, profit) })}</small>}
                       </div>
                       <ProductionCostBreakdown language={language} run={run} filaments={filamentLines} components={componentLines} operatingCosts={operatingCosts} />
                     </div>;
