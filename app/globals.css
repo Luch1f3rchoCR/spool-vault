@@ -2997,6 +2997,10 @@ textarea:focus {
 .project-summary > button:disabled,
 .project-card-actions button:disabled,
 .project-form button:disabled { cursor: not-allowed; opacity: 0.5; }
+/* PROJ-EDIT-01 · edit project name and description */
+.project-details-form textarea { min-height: 110px; }
+.project-details-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
+@media (max-width: 520px) { .project-details-actions > button { flex: 1 1 100%; } }
 
 .project-list { display: grid; gap: 11px; }
 

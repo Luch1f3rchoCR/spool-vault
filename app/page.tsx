@@ -54,6 +54,7 @@ import {
 import { QuotationModal } from "@/components/quotation-modal";
 import { listQuotationVersions, saveQuotation } from "@/lib/quotations-client";
 import { canonicalPayload, classifyOrderFailure, type PurchaseOrderOutcome } from "@/lib/purchase-order-groups";
+import { normalizeProjectDetails, sameProjectDetails, type ProjectDetails, type ProjectDetailsInput } from "@/lib/project-details";
 import {
   PurchaseOrdersModal,
   newOrderPurchase,
@@ -883,6 +884,8 @@ export default function Home() {
   const [pendingPurchaseOrder, setPendingPurchaseOrder] = useState<PendingPurchaseOrder | null>(null);
   const [reorderSeed, setReorderSeed] = useState<Partial<NewOrderRoll> | null>(null);
   const activeUserId = useRef("");
+  // Owner ("local" or a user ID) of an in-flight project edit: another account never sees it as busy.
+  const [savingProjectEditOwner, setSavingProjectEditOwner] = useState<string | null>(null);
   const projectRequest = useRef<{ id: string; projectId: string; fingerprint: string; filePath: string | null } | null>(null);
   const productionRunRequest = useRef<{ id: string; projectId: string; fingerprint: string } | null>(null);
   const printerRequests = useRef<Record<string, { id: string; fingerprint: string }>>({});
@@ -2443,6 +2446,77 @@ export default function Home() {
       return false;
     } finally {
       setIsSavingProject(false);
+    }
+  }
+
+  /**
+   * PROJ-EDIT-01 · rename / describe an existing project. Only name and
+   * description change, conditioned on the values the user started from, so a
+   * retry after a lost response is safe and an edit made elsewhere is never
+   * overwritten silently. Runs keep their own project_name snapshot.
+   */
+  async function updateProjectDetails(projectId: string, expected: ProjectDetails, input: ProjectDetailsInput): Promise<boolean> {
+    if (savingProjectEditOwner) return false;
+    const checked = normalizeProjectDetails(input);
+    if (!checked.ok) return false;
+    const next = checked.value;
+    if (sameProjectDetails(next, expected)) return true;
+    const ownerId = signedInUserId;
+    const owner = ownerId || "local";
+    const merge = (row: PrintProject) => setProjects((current) => current.map((item) => item.id === row.id ? { ...item, ...row } : item));
+    setSavingProjectEditOwner(owner);
+    try {
+      if (usingSupabase && supabase && ownerId) {
+        let update = supabase.from("print_projects").update({ name: next.name, description: next.description })
+          .eq("id", projectId).eq("name", expected.name);
+        update = expected.description === null ? update.is("description", null) : update.eq("description", expected.description);
+        // Plain select (array): zero matching rows is an answer, not an error.
+        const { data: updated, error } = await update.select();
+        const data = updated?.[0] as PrintProject | undefined;
+        if (activeUserId.current !== ownerId) return false;
+        if (error) {
+          setSyncNote(`No pudimos confirmar el cambio del proyecto. Reintentar es seguro: ${error.message}`);
+          return false;
+        }
+        if (data) {
+          merge(data);
+          setSyncNote(`Proyecto ${next.name} actualizado. Su receta, archivos e historial se conservan.`);
+          return true;
+        }
+        // Nothing matched the starting values: this change was already applied
+        // (lost response) or the project changed somewhere else.
+        const { data: storedRows, error: readError } = await supabase.from("print_projects").select("*").eq("id", projectId);
+        const stored = storedRows?.[0] as PrintProject | undefined;
+        if (activeUserId.current !== ownerId) return false;
+        if (readError) {
+          setSyncNote(`No pudimos confirmar el cambio del proyecto. Reintentar es seguro: ${readError.message}`);
+          return false;
+        }
+        if (!stored) {
+          setSyncNote("Este proyecto ya no está disponible en tu cuenta.");
+          return false;
+        }
+        merge(stored);
+        if (sameProjectDetails(stored, next)) {
+          setSyncNote(`El cambio de ${next.name} ya estaba guardado; no se repitió.`);
+          return true;
+        }
+        setSyncNote("Este proyecto cambió en otra sesión. Actualizamos sus datos: revisá el nombre y la descripción y guardá de nuevo si querés reemplazarlos.");
+        return false;
+      }
+
+      activateLocalMode();
+      const now = new Date().toISOString();
+      setProjects((current) => current.map((item) => item.id === projectId ? { ...item, name: next.name, description: next.description, updated_at: now } : item));
+      setSyncNote(`Proyecto ${next.name} actualizado en este dispositivo.`);
+      return true;
+    } catch (error) {
+      if (activeUserId.current === ownerId) {
+        setSyncNote(`No pudimos confirmar el cambio del proyecto. Reintentar es seguro: ${error instanceof Error ? error.message : "error inesperado"}`);
+      }
+      return false;
+    } finally {
+      setSavingProjectEditOwner((current) => current === owner ? null : current);
     }
   }
 
@@ -4648,11 +4722,13 @@ export default function Home() {
           profile={userProfile}
           mode={dataMode}
           isSavingProject={isSavingProject}
+          isSavingProjectEdit={savingProjectEditOwner !== null && savingProjectEditOwner === (signedInUserId || "local")}
           isSavingRun={isSavingProductionRun}
           isSavingPrinter={isSavingPrinter}
           statusMessage={syncNote}
           onClose={() => setShowProjects(false)}
           onCreateProject={createProject}
+          onUpdateProject={updateProjectDetails}
           onCompleteRun={completeProductionRun}
           onSavePrinter={savePrinter}
           onOpenFile={openProjectFile}

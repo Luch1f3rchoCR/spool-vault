@@ -12,6 +12,7 @@ Los porcentajes cuentan hitos del alcance indicado, con el mismo peso por hito. 
 
 - [x] Inventario, spools, compras e insumos publicados.
 - [x] Proyectos, variantes, producción y costos publicados.
+- [x] PROJ-EDIT-01 (#95): editar nombre y descripción de un proyecto existente sin recrearlo; conserva ID, receta, archivo, variantes e historial.
 - [x] Invitaciones privadas, primer ingreso, perfil y feedback disponibles.
 - [ ] Repetir el recorrido de invitación, correo, acceso, cuestionario, perfil y reingreso en el dominio definitivo. Producción confirma un onboarding completo histórico del 6 de octubre de 2026.
 - [ ] Cerrar el criterio de piloto completado y alinear el momento de otorgar Founder Personal. Luego, ampliar a la cohorte de 8 activos y 2 suplentes.
