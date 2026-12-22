@@ -3,6 +3,7 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { currencyLabel, defaultLanguage, formatDate, languageLocale, translate, type AppLanguage, type MessageKey } from "@/lib/i18n";
 import { createVariantDraft, type ProjectCreateValues } from "@/lib/project-variant";
+import { PROJECT_DESCRIPTION_MAX, PROJECT_NAME_MAX, normalizeProjectDetails, sameProjectDetails, type ProjectDetails, type ProjectDetailsInput } from "@/lib/project-details";
 export type { ProjectCreateValues } from "@/lib/project-variant";
 import { supplyShortages, type Supply } from "@/lib/supplies";
 import { ModalFrame } from "@/components/modal-frame";
@@ -17,6 +18,7 @@ import {
   FileBox,
   FolderKanban,
   PackageCheck,
+  Pencil,
   ReceiptText,
   Plus,
   Printer,
@@ -71,12 +73,15 @@ type Props = {
   profile: UserProfile;
   mode: "authenticated" | "demo" | "local" | "error";
   isSavingProject: boolean;
+  isSavingProjectEdit?: boolean;
   isSavingRun: boolean;
   isSavingPrinter: boolean;
   statusMessage: string;
   renderQuotation?: (projectId: string | undefined, onBack: () => void) => ReactNode;
   onClose: () => void;
   onCreateProject: (values: ProjectCreateValues, file: File | null) => Promise<boolean>;
+  /** Changes only name and description, guarded by the values the user started from. */
+  onUpdateProject?: (projectId: string, expected: ProjectDetails, values: ProjectDetailsInput) => Promise<boolean>;
   onCompleteRun: (values: ProductionRunValues) => Promise<boolean>;
   onSavePrinter: (values: PrinterValues) => Promise<boolean>;
   onOpenFile: (project: PrintProject) => Promise<void>;
@@ -306,6 +311,58 @@ function ProjectForm({
   );
 }
 
+function ProjectDetailsForm({ language, project, isSaving, onCancel, onSave }: {
+  language: AppLanguage;
+  project: PrintProject;
+  isSaving: boolean;
+  onCancel: () => void;
+  onSave: NonNullable<Props["onUpdateProject"]>;
+}) {
+  const t = (key: MessageKey, values?: Readonly<Record<string, string | number>>) => translate(language, key, values);
+  const [name, setName] = useState(project.name);
+  const [description, setDescription] = useState(project.description ?? "");
+  const [error, setError] = useState<MessageKey | null>(null);
+  const submitting = useRef(false);
+  // Values as they are now (updated after a conflict); the save is conditional on them.
+  const current: ProjectDetails = { name: project.name, description: project.description };
+
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (isSaving || submitting.current) return;
+    const checked = normalizeProjectDetails({ name, description });
+    if (!checked.ok) { setError(`projectEdit.${checked.error}`); return; }
+    setError(null);
+    if (sameProjectDetails(checked.value, current)) { onCancel(); return; }
+    submitting.current = true;
+    try {
+      if (await onSave(project.id, current, { name, description })) onCancel();
+    } finally {
+      submitting.current = false;
+    }
+  }
+
+  return (
+    <form lang={language} className="project-form project-details-form" onSubmit={submit} aria-busy={isSaving} noValidate>
+      <div className="project-form-head">
+        <button type="button" onClick={onCancel} disabled={isSaving}><ChevronLeft size={17} />{t("back")}</button>
+        <div><p className="eyebrow">{t("projectEdit.eyebrow")}</p><h3>{t("projectEdit.title")}</h3></div>
+      </div>
+      <p className="project-mode-note">{t("projectEdit.help")}</p>
+      <div className="form-grid project-main-fields">
+        <label className="wide">{t("recipeForm.name")}<input required maxLength={PROJECT_NAME_MAX} value={name} disabled={isSaving}
+          aria-invalid={error === "projectEdit.nameRequired" || error === "projectEdit.nameTooLong"} onChange={(event) => { setName(event.target.value); setError(null); }} /></label>
+        <label className="wide">{t("supplies.descriptionTitle")}<textarea maxLength={PROJECT_DESCRIPTION_MAX} value={description} disabled={isSaving}
+          placeholder={t("recipeForm.descriptionExample")} onChange={(event) => { setDescription(event.target.value); setError(null); }} /></label>
+      </div>
+      {error && <p className="account-error" role="alert">{t(error)}</p>}
+      <div className="project-details-actions">
+        <button className="secondary-action" type="button" onClick={onCancel} disabled={isSaving}>{t("projectEdit.cancel")}</button>
+        <button className="primary-action" type="submit" disabled={isSaving}><Save size={18} />{isSaving ? t("projectEdit.saving") : t("projectEdit.save")}</button>
+      </div>
+    </form>
+  );
+}
+
 function ProductionRunForm({
   language,
   supplies,
@@ -511,12 +568,14 @@ export function ProjectsModal({
   profile,
   mode,
   isSavingProject,
+  isSavingProjectEdit = false,
   isSavingRun,
   isSavingPrinter,
   statusMessage,
   renderQuotation,
   onClose,
   onCreateProject,
+  onUpdateProject,
   onCompleteRun,
   onSavePrinter,
   onOpenFile,
@@ -529,6 +588,14 @@ export function ProjectsModal({
   const [variantSource, setVariantSource] = useState<PrintProject | null>(null);
   const [showPrinters, setShowPrinters] = useState(false);
   const [runProjectId, setRunProjectId] = useState("");
+  const [editProjectId, setEditProjectId] = useState("");
+  const editProject = projects.find((project) => project.id === editProjectId);
+  function closeEdit() {
+    const id = editProjectId;
+    setEditProjectId("");
+    // The list is mounted again, so focus the Edit button of that project by ID.
+    requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-edit-project="${CSS.escape(id)}"]`)?.focus());
+  }
   const [quotationEntry, setQuotationEntry] = useState<{ projectId?: string } | null>(null);
   const quoteOpener = useRef<HTMLButtonElement>(null);
   const quote = quotationEntry && renderQuotation?.(quotationEntry.projectId, () => {
@@ -547,8 +614,8 @@ export function ProjectsModal({
 
   const projectsPanel = (
     <ModalFrame lang={language} title={t("projects")} titleId="projects-title" eyebrow={t("nav.production")} closeLabel={t("projects.close")} className="projects-modal"
-      busy={isSavingProject || isSavingRun || isSavingPrinter} onClose={onClose}
-      viewKey={showPrinters ? "printers" : showCreate ? "create" : runProjectId || "list"}>
+      busy={isSavingProject || isSavingProjectEdit || isSavingRun || isSavingPrinter} onClose={onClose}
+      viewKey={showPrinters ? "printers" : showCreate ? "create" : editProject ? `edit-${editProject.id}` : runProjectId || "list"}>
         <p className="spool-operation-note" role="status">
           {statusMessage && <>{language === "en" && <>{t("account.originalMessage")} </>}<span lang="">{statusMessage}</span></>}
         </p>
@@ -556,6 +623,8 @@ export function ProjectsModal({
 
         {showPrinters ? (
           <PrinterManager language={language} printers={printers} profile={profile} isSaving={isSavingPrinter} onBack={() => setShowPrinters(false)} onSave={onSavePrinter} />
+        ) : editProject && onUpdateProject ? (
+          <ProjectDetailsForm language={language} project={editProject} isSaving={isSavingProjectEdit} onCancel={closeEdit} onSave={onUpdateProject} />
         ) : showCreate ? (
           <ProjectForm language={language} supplies={supplies} key={variantSource?.id ?? "new"} sourceName={variantSource?.name} initialValues={variantSource ? createVariantDraft(variantSource, requirements, components, rolls) : undefined} rolls={rolls} baseCurrency={baseCurrency} isSaving={isSavingProject} onCancel={() => { setShowCreate(false); setVariantSource(null); }} onCreate={onCreateProject} />
         ) : runProject ? (
@@ -593,6 +662,7 @@ export function ProjectsModal({
                     </div>
                     <div className="project-card-actions">
                       <button className="primary" type="button" onClick={() => setRunProjectId(project.id)}><Printer size={16} />{t("production.record")}</button>
+                      {onUpdateProject && <button type="button" aria-label={t("projects.editLabel", { name: project.name })} data-edit-project={project.id} onClick={() => setEditProjectId(project.id)}><Pencil size={16} />{t("projects.edit")}</button>}
                       <button type="button" onClick={() => { setVariantSource(project); setShowCreate(true); }}><Save size={16} />{t("projects.variant")}</button>
                       {renderQuotation && <button type="button" onClick={(event) => openQuotation(event.currentTarget, project.id)}><ReceiptText size={16} />{t("projects.addQuote")}</button>}
                       {project.file_path && <button type="button" onClick={() => void onOpenFile(project)}><FileBox size={16} />{project.file_name || t("projects.file")}</button>}
