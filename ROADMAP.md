@@ -34,6 +34,7 @@ El PDF incluye campos opcionales de contacto comercial del taller, entrega y for
 - [x] Compras e insumos preparados en ambos idiomas.
 - [x] Editor de filamentos, perfiles y valoraciones preparados en ambos idiomas.
 - [ ] Revisar y publicar Proyectos, registro de impresión y Spools (#82 y #83).
+- [x] PROD-SAFE-01 (#96): comprobar material antes de imprimir, sugerir reparto entre rollos del mismo filamento, alternativas explícitas y gramos reales por rollo al cerrar; sin migración.
 - [ ] Completar la pantalla principal de Inventario y los mensajes restantes.
 - [ ] Conectar y guardar la preferencia global, y probar el cambio completo de idioma.
 

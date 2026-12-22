@@ -3188,6 +3188,51 @@ textarea:focus {
   border-top: 1px solid var(--line);
 }
 .run-usage-row { grid-template-columns: 22px minmax(140px, 0.8fr) minmax(180px, 1fr) minmax(110px, 0.55fr); }
+/* PROD-SAFE-01 · material check and per-roll split */
+.material-overall { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 12px; padding: 10px 12px; border-radius: 10px; line-height: 1.45; background: rgba(47, 125, 95, 0.08); }
+.material-overall svg { flex: none; margin-top: 2px; }
+.material-overall.state-ready svg { color: var(--accent); }
+.material-overall.state-attention { background: rgba(201, 133, 43, 0.1); }
+.material-overall.state-short { background: rgba(180, 60, 50, 0.09); }
+.material-overall.state-attention svg { color: var(--gold); }
+.material-overall.state-short svg { color: var(--danger); }
+.material-requirement { display: grid; gap: 9px; padding: 12px; border: 1px solid var(--line); border-radius: 11px; background: rgba(255, 253, 248, 0.7); min-width: 0; }
+.material-requirement + .material-requirement { margin-top: 10px; }
+.material-requirement.has-problem { border-color: var(--gold); }
+.material-requirement-head { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; align-items: center; gap: 9px; }
+.material-requirement-head strong, .material-requirement-head small { display: block; overflow-wrap: anywhere; }
+.material-requirement-head small { color: var(--muted); }
+.material-required { font-weight: 800; white-space: nowrap; }
+.material-row { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(110px, 0.6fr) auto; gap: 8px 10px; align-items: end; min-width: 0; }
+.material-row label { display: grid; gap: 5px; min-width: 0; }
+.material-row select, .material-row input { min-height: 44px; width: 100%; min-width: 0; }
+.material-roll-check, .material-alternative-note { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin: 0; font-size: .85rem; line-height: 1.45; }
+.material-alternative-note { color: var(--gold); align-items: center; }
+.material-badge { padding: 2px 8px; border-radius: 999px; font-weight: 800; font-size: .75rem; background: rgba(47, 125, 95, 0.12); color: var(--accent); }
+.state-low .material-badge, .state-exhausts .material-badge { background: rgba(201, 133, 43, 0.16); color: #8a5a12; }
+.state-short .material-badge { background: rgba(180, 60, 50, 0.14); color: var(--danger); }
+.material-summary { margin: 0; font-weight: 700; }
+.material-summary.is-missing, .material-deficit { color: var(--danger); }
+.material-warning { display: flex; align-items: flex-start; gap: 7px; margin: 0; padding: 8px 10px; border-radius: 8px; background: rgba(201, 133, 43, 0.1); font-size: .88rem; line-height: 1.45; }
+.material-warning svg { flex: none; margin-top: 2px; color: var(--gold); }
+.material-suggestion { display: grid; gap: 8px; padding: 10px; border: 1px dashed var(--accent); border-radius: 9px; }
+.material-suggestion p { display: flex; gap: 7px; margin: 0; line-height: 1.45; overflow-wrap: anywhere; }
+.material-suggestion svg { flex: none; margin-top: 3px; color: var(--accent); }
+.material-suggestion button, .material-add-roll { justify-self: start; display: inline-flex; align-items: center; gap: 6px; }
+.material-deficit { margin: 0; font-weight: 700; }
+.material-alternatives summary { cursor: pointer; font-weight: 700; min-height: 32px; }
+.material-alternatives ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 7px; }
+.material-alternatives li { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
+.material-alternatives li small { display: block; color: var(--muted); overflow-wrap: anywhere; }
+.material-add-roll { min-height: 40px; }
+.material-plan-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
+@media (max-width: 560px) {
+  .material-row { grid-template-columns: minmax(0, 1fr) minmax(96px, 0.55fr); }
+  .material-row .remove-recipe { grid-column: 2; justify-self: end; }
+  .material-alternatives li { grid-template-columns: 22px minmax(0, 1fr); }
+  .material-alternatives li button { grid-column: 1 / -1; }
+  .material-plan-actions > button { flex: 1 1 100%; }
+}
 .run-component-row { grid-template-columns: minmax(0, 1fr) minmax(120px, 0.4fr); }
 .run-usage-row strong,
 .run-usage-row small,
