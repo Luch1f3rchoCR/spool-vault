@@ -262,7 +262,7 @@ Continuidad Mac · 9 de septiembre: PR #23 fusionado como `a431c42`, Vercel Prod
 
 - [ ] Separar proveedores personales de cualquier comercio publicado si se construye una capa comercial.
 - [ ] Evaluar catálogo canónico y comparación de variantes solo si la validación lo justifica.
-- [ ] Evaluar “Dónde comprar”, enlaces referidos y atribución respetuosa de la privacidad como hipótesis.
+- [ ] Evaluar “Dónde comprar”, enlaces referidos y atribución respetuosa de la privacidad como hipótesis. Discovery y piloto concierge propuestos en `docs/specs/MARKET-REPL-01-contextual-replenishment.md` (#97, `DRAFT`).
 - [ ] Evaluar portal, CSV/API o actualización manual según la capacidad real de los proveedores.
 - [ ] Definir monetización solo después de validar incentivos y economía.
 - [ ] Evaluar checkout dentro de Proper únicamente después de validar volumen y resolver pagos, facturación, impuestos, garantías, devoluciones, contracargos, stock, fulfillment, privacidad y soporte.
