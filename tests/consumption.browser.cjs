@@ -246,7 +246,7 @@ async function authenticated(browser, width) {
   const runForm = projectsDialog.locator('.production-run-form');
   await runForm.waitFor();
   assert.equal(await runForm.locator('h3').first().innerText(), 'Holder');
-  assert.equal(await runForm.getByLabel('Rollo').inputValue(), ID.black, 'the roll the user came from is preselected');
+  assert.equal(await runForm.getByRole('combobox', { name: /^Rollo\b/ }).first().inputValue(), ID.black, 'the roll the user came from is preselected');
   await page.screenshot({ path: path.join(evidence, `consume-run-form-${width}.png`) });
   const callsBefore = consumptionCalls.length;
   await runForm.getByRole('button', { name: 'Cerrar corrida y descontar inventario' }).click();
