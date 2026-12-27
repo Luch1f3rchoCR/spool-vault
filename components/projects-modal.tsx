@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { currencyLabel, defaultLanguage, formatDate, languageLocale, translate, type AppLanguage, type MessageKey } from "@/lib/i18n";
 import { createVariantDraft, type ProjectCreateValues } from "@/lib/project-variant";
 export type { ProjectCreateValues } from "@/lib/project-variant";
@@ -57,6 +57,8 @@ export type ProductionRunValues = {
 
 type Props = {
   language?: AppLanguage;
+  /** INV-REPL-01 (#102): scroll to and focus this project when the modal opens. */
+  focusProjectId?: string;
   supplies: Supply[];
   projects: PrintProject[];
   requirements: ProjectFilamentRequirement[];
@@ -520,7 +522,8 @@ export function ProjectsModal({
   onCompleteRun,
   onSavePrinter,
   onOpenFile,
-  language = defaultLanguage
+  language = defaultLanguage,
+  focusProjectId
 }: Props) {
   const t = (key: MessageKey, values?: Readonly<Record<string, string | number>>) => translate(language, key, values);
   const locale = languageLocale(language);
@@ -543,6 +546,13 @@ export function ProjectsModal({
 
   const runProject = projects.find((project) => project.id === runProjectId);
   const sortedProjects = [...projects].sort((a, b) => b.created_at.localeCompare(a.created_at));
+  useEffect(() => {
+    if (!focusProjectId) return;
+    const card = document.querySelector<HTMLElement>(`[data-project-id="${CSS.escape(focusProjectId)}"]`);
+    if (!card) return;
+    card.scrollIntoView({ block: "start" });
+    card.focus({ preventScroll: true });
+  }, [focusProjectId]);
   const sortedRuns = [...runs].sort((a, b) => b.produced_at.localeCompare(a.produced_at) || b.created_at.localeCompare(a.created_at));
 
   const projectsPanel = (
@@ -582,7 +592,7 @@ export function ProjectsModal({
                 const projectRuns = sortedRuns.filter((run) => run.project_id === project.id);
                 const runCount = t(projectRuns.length === 1 ? "projects.runOne" : "projects.runMany", { count: projectRuns.length.toLocaleString(locale) });
 
-                return <article className="project-card" key={project.id}>
+                return <article className={focusProjectId === project.id ? "project-card focused" : "project-card"} key={project.id} data-project-id={project.id} tabIndex={-1}>
                   <div className="project-card-head">
                     <div>
                       <span className="project-icon"><FolderKanban size={20} /></span>

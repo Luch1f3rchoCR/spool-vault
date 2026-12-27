@@ -8,6 +8,7 @@ import {
   Camera,
   Check,
   Filter,
+  FolderKanban,
   History,
   LinkIcon,
   LogIn,
@@ -22,6 +23,7 @@ import {
   ShoppingCart,
   SlidersHorizontal,
   Sparkles,
+  Store,
   UserRound,
   Weight,
   X
@@ -70,6 +72,7 @@ import { RollBalanceModal, type BalanceOutcome } from "@/components/roll-balance
 import { RollMovements } from "@/components/roll-movements";
 import { isBalanceConflict, pendingBalanceKey, parsePendingBalance, rollShortCode, samePayload, type BalanceMode, type BalancePayload, type PendingBalance } from "@/lib/roll-balance";
 import { buildRollMovements, movementTotals } from "@/lib/roll-movements";
+import { groupReplenishment, linkedProjects, profileKey, type ProfileGroup } from "@/lib/replenishment";
 import { demoLogs, demoRolls } from "@/lib/demo-data";
 import {
   getAuthRedirectUrl,
@@ -310,14 +313,6 @@ const inventoryLevelLabels: Record<InventoryLevel, string> = {
   residual: "Residual",
   empty: "Agotado",
   archived: "Archivado"
-};
-const inventoryLevelRank: Record<InventoryLevel, number> = {
-  empty: 0,
-  residual: 1,
-  almost_empty: 2,
-  low: 3,
-  available: 4,
-  archived: 5
 };
 const spoolMaterialKeys = {
   "Plástico reutilizable": "spools.plastic",
@@ -811,6 +806,10 @@ export default function Home() {
   const [showValueDetails, setShowValueDetails] = useState(false);
   const [showPurchaseOrders, setShowPurchaseOrders] = useState(false);
   const [showProjects, setShowProjects] = useState(false);
+  // INV-REPL-01 (#102): profile-level views opened from «Por comprar».
+  const [restockView, setRestockView] = useState<{ kind: "history" | "projects"; key: string } | null>(null);
+  const [projectFocusId, setProjectFocusId] = useState("");
+  const [showBackedRestock, setShowBackedRestock] = useState(false);
   const [reportRows, setReportRows] = useState<InventoryBalanceRow[]>([]);
   const [isLoadingReport, setIsLoadingReport] = useState(false);
   const [reportError, setReportError] = useState("");
@@ -1207,6 +1206,7 @@ export default function Home() {
     if (previousUserId.current && previousUserId.current !== signedInUserId) {
       setBalanceRollId("");
       setShowRollDetail(false);
+      setRestockView(null);
     }
     previousUserId.current = signedInUserId;
   }, [signedInUserId]);
@@ -1308,7 +1308,7 @@ export default function Home() {
   const hasValueDetails = showValueDetails && dataMode === "authenticated";
 
   useEffect(() => {
-    document.body.style.overflow = hasValueDetails || hasPrintProfile || showAdd || showAddActions || Boolean(balanceRollId) || showRollDetail || showQrScanner || Boolean(scanActionRollId)
+    document.body.style.overflow = hasValueDetails || hasPrintProfile || showAdd || showAddActions || Boolean(balanceRollId) || showRollDetail || Boolean(restockView) || showQrScanner || Boolean(scanActionRollId)
       || showSpools || showReport || showPurchaseOrders || showProjects || showSupplies || showProfile || showWorkspaceMenu
       || Boolean(editingRollId) || Boolean(correctingPurchaseId) || Boolean(missingPurchaseRollId) ? "hidden" : "";
     return () => {
@@ -1330,6 +1330,7 @@ export default function Home() {
     showQrScanner,
     balanceRollId,
     showRollDetail,
+    restockView,
     showReport,
     showSpools,
     scanActionRollId
@@ -1506,19 +1507,23 @@ export default function Home() {
     };
   }, [showQrScanner, rolls]);
 
+  // INV-REPL-01 (#102): one entry per exact profile, decided on its total.
+  const restockGroups = useMemo(() => groupReplenishment(rolls, shouldReorderRoll), [rolls]);
+  const restockNeeded = restockGroups.filter((group) => group.need !== "backed");
+  const restockBacked = restockGroups.filter((group) => group.need === "backed");
+
   const dashboard = useMemo(() => {
     const totalWeight = rolls.reduce((sum, roll) => sum + Number(roll.available_weight_g), 0);
-    const lowRolls = rolls.filter(shouldReorderRoll);
     const materials = new Set(rolls.map((roll) => roll.material));
 
     return {
       rollCount: rolls.length,
       totalWeight,
-      lowCount: lowRolls.length,
+      restockCount: restockNeeded.length,
       materialCount: materials.size,
       manualOpeningBalanceCount: manualOpeningBalanceRollIds.size
     };
-  }, [manualOpeningBalanceRollIds.size, rolls]);
+  }, [manualOpeningBalanceRollIds.size, restockNeeded.length, rolls]);
 
   const filteredRolls = useMemo(() => {
     const cleanQuery = query.trim().toLowerCase();
@@ -1545,15 +1550,19 @@ export default function Home() {
     });
   }, [brandFilter, lowOnly, materialFilter, query, rolls]);
 
-  const shoppingList = useMemo(
-    () =>
-      rolls
-        .filter(shouldReorderRoll)
-        .sort((a, b) => {
-          const levelDelta = inventoryLevelRank[inventoryLevelForRoll(a)] - inventoryLevelRank[inventoryLevelForRoll(b)];
-          return levelDelta || a.available_weight_g - b.available_weight_g;
-        }),
-    [rolls]
+  const restockViewRolls = useMemo(
+    () => restockView ? rolls.filter((roll) => profileKey(roll) === restockView.key) : [],
+    [restockView, rolls]
+  );
+  const restockViewMovements = useMemo(
+    () => restockView?.kind === "history" ? buildRollMovements(restockViewRolls.map((roll) => roll.id), logs, weighingEvents, productionRuns) : [],
+    [logs, productionRuns, restockView, restockViewRolls, weighingEvents]
+  );
+  const restockViewProjects = useMemo(
+    () => restockView?.kind === "projects"
+      ? linkedProjects(restockView.key, restockViewRolls.map((roll) => roll.id), projects, projectRequirements, productionRuns, productionRunFilaments, logs)
+      : [],
+    [productionRunFilaments, productionRuns, projectRequirements, projects, restockView, restockViewRolls]
   );
   const emptySpools = spools.filter((spool) => spool.status === "empty");
   const unassignedRolls = rolls.filter(
@@ -3621,6 +3630,80 @@ export default function Home() {
     );
   }
 
+  function newestRoll<R extends FilamentRoll>(items: readonly R[]) {
+    return items.reduce((latest, roll) => (roll.created_at ?? "") > (latest.created_at ?? "") ? roll : latest, items[0]);
+  }
+
+  function openProjectFromRestock(projectId: string) {
+    setRestockView(null);
+    setProjectFocusId(projectId);
+    setShowProjects(true);
+  }
+
+  function openRollFromRestock(rollId: string) {
+    setRestockView(null);
+    openRollDetail(rollId);
+  }
+
+  // INV-REPL-01 (#102): one compact card per exact filament profile.
+  function renderRestockCard(group: ProfileGroup<FilamentRoll>) {
+    const latest = newestRoll(group.rolls);
+    const name = `${latest.brand} ${latest.color_name}`;
+    const grams = (value: number) => formatNumber(value, spoolLanguage, { maximumFractionDigits: 0 });
+    const need = group.need ?? "backed";
+    return (
+      <article className={`restock-card restock-${need}`} key={group.key} data-profile-key={group.key}>
+        <div className="restock-card-main">
+          <span className="restock-swatch" style={{ backgroundColor: latest.color_hex }} aria-hidden="true" />
+          <div className="restock-identity">
+            <h4>{latest.color_name}</h4>
+            <p>{latest.brand} · {latest.material} · {latest.product_line || spoolText("restock.noLine")}</p>
+          </div>
+          <span className={`restock-status restock-status-${need}`}>{spoolText(`restock.status.${need}`)}</span>
+        </div>
+        <div className="restock-facts">
+          <strong>{spoolText("restock.total", { grams: grams(group.totalGrams) })}</strong>
+          <span>{spoolText("restock.threshold", { grams: grams(group.thresholdGrams) })}</span>
+          <span className="restock-hex">{latest.color_hex.toUpperCase()}</span>
+          <span>{group.rolls.length === 1
+            ? spoolText("restock.rollsOne")
+            : spoolText("restock.rolls", { count: group.rolls.length, low: group.lowCount, empty: group.emptyCount })}</span>
+        </div>
+        <details className="restock-rolls">
+          <summary>{spoolText("restock.showRolls", { count: group.rolls.length })}</summary>
+          <ul>
+            {group.rolls.map((roll) => {
+              const level = inventoryLevelForRoll(roll);
+              return (
+                <li key={roll.id}>
+                  <button type="button" onClick={() => openRollDetail(roll.id)} aria-label={spoolText("restock.rollOpen", { code: rollShortCode(roll.id) })}>
+                    <span className="roll-code">{rollShortCode(roll.id)}</span>
+                    <span>{grams(Number(roll.available_weight_g))} g</span>
+                    <small className={inventoryLevelClass(level)}>{inventoryLevelLabels[level]}</small>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </details>
+        <div className="restock-actions">
+          <button className="primary-action" type="button" aria-label={spoolText("restock.reorderLabel", { name })} onClick={() => reorderFromRoll(latest)}>
+            <ShoppingCart size={15} aria-hidden="true" /><span>{spoolText("restock.reorder")}</span>
+          </button>
+          <button className="secondary-action" type="button" aria-label={spoolText("restock.historyLabel", { name })} onClick={() => setRestockView({ kind: "history", key: group.key })}>
+            <History size={15} aria-hidden="true" /><span>{spoolText("restock.history")}</span>
+          </button>
+          <button className="secondary-action" type="button" aria-label={spoolText("restock.projectsLabel", { name })} onClick={() => setRestockView({ kind: "projects", key: group.key })}>
+            <FolderKanban size={15} aria-hidden="true" /><span>{spoolText("restock.projects")}</span>
+          </button>
+          <button className="secondary-action restock-where" type="button" disabled title={spoolText("restock.whereHelp")} aria-describedby="restock-where-help">
+            <Store size={15} aria-hidden="true" /><span>{spoolText("restock.where")}</span>
+          </button>
+        </div>
+      </article>
+    );
+  }
+
   return (
     <div className="app-shell workspace-shell" id="inicio">
       <header className="account-strip">
@@ -3756,8 +3839,8 @@ export default function Home() {
         </article>
         <article>
           <AlertTriangle size={18} aria-hidden="true" />
-          <strong>{dashboard.lowCount}</strong>
-          <span>bajos</span>
+          <strong>{dashboard.restockCount}</strong>
+          <span>{spoolText("restock.metric")}</span>
         </article>
         <article>
           <Sparkles size={18} aria-hidden="true" />
@@ -4344,6 +4427,49 @@ export default function Home() {
         />
       )}
 
+      {restockView && restockViewRolls.length > 0 && (() => {
+        const latest = newestRoll(restockViewRolls);
+        const subtitle = `${latest.brand} · ${latest.material} · ${latest.product_line || spoolText("restock.noLine")}`;
+        return restockView.kind === "history" ? (
+          <ModalFrame title={`${spoolText("restock.historyTitle")} · ${latest.color_name}`} titleId="restock-history-title" eyebrow={subtitle}
+            className="restock-modal" onClose={() => setRestockView(null)}>
+            <p className="restock-modal-scope">{spoolText("restock.historyScope", { count: restockViewRolls.length })}</p>
+            <RollMovements movements={restockViewMovements} lang={spoolLanguage}
+              rollLabel={(rollId) => {
+                const roll = restockViewRolls.find((item) => item.id === rollId);
+                return roll ? `${rollShortCode(roll.id)}${roll.status === "archived" ? ` · ${spoolText("restock.projectArchived")}` : ""}` : rollShortCode(rollId);
+              }}
+              onOpenProject={openProjectFromRestock} />
+          </ModalFrame>
+        ) : (
+          <ModalFrame title={`${spoolText("restock.projectsTitle")} · ${latest.color_name}`} titleId="restock-projects-title" eyebrow={subtitle}
+            className="restock-modal" onClose={() => setRestockView(null)}>
+            <p className="restock-modal-scope">{spoolText("restock.projectsIntro")}</p>
+            {restockViewProjects.length ? (
+              <ul className="restock-projects">
+                {restockViewProjects.map((item) => (
+                  <li key={item.projectId}>
+                    <div>
+                      <strong>{item.name}</strong>{item.archived && <small className="restock-archived">{spoolText("restock.projectArchived")}</small>}
+                      <p>{item.recipeLines ? spoolText("restock.projectRecipe", { grams: formatNumber(item.plannedGramsPerUnit, spoolLanguage, { maximumFractionDigits: 2 }) }) : spoolText("restock.projectNoRecipe")}</p>
+                      <p>{item.runs
+                        ? spoolText("restock.projectUsed", { grams: formatNumber(item.usedGrams, spoolLanguage, { maximumFractionDigits: 2 }),
+                          runs: item.runs === 1 ? spoolText("restock.projectRunOne") : spoolText("restock.projectRunMany", { count: item.runs }) })
+                        : item.extraGrams ? "" : spoolText("restock.projectUnused")}</p>
+                      {item.extraGrams > 0 && <p>{spoolText("restock.projectExtra", { grams: formatNumber(item.extraGrams, spoolLanguage, { maximumFractionDigits: 2 }) })}</p>}
+                    </div>
+                    <button className="secondary-action" type="button" aria-label={spoolText("restock.projectOpenLabel", { name: item.name })}
+                      onClick={() => openProjectFromRestock(item.projectId)}>
+                      <FolderKanban size={15} aria-hidden="true" />{spoolText("restock.projectOpen")}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : <p className="empty-state">{spoolText("restock.projectsEmpty")}</p>}
+          </ModalFrame>
+        );
+      })()}
+
       {showQrScanner && (
         <div
           className="modal-backdrop qr-scan-backdrop"
@@ -4837,7 +4963,8 @@ export default function Home() {
           isSavingRun={isSavingProductionRun}
           isSavingPrinter={isSavingPrinter}
           statusMessage={syncNote}
-          onClose={() => setShowProjects(false)}
+          onClose={() => { setShowProjects(false); setProjectFocusId(""); }}
+          focusProjectId={projectFocusId || undefined}
           onCreateProject={createProject}
           onCompleteRun={completeProductionRun}
           onSavePrinter={savePrinter}
@@ -4877,7 +5004,7 @@ export default function Home() {
             onClick={() => setLowOnly((value) => !value)}
           >
             <ShoppingCart size={16} aria-hidden="true" />
-            Comprar
+            {spoolText("restock.lowFilter")}
           </button>
         </div>
       </section>
@@ -4962,29 +5089,32 @@ export default function Home() {
 
       </section>
 
-      <section className="panel shopping-panel">
-        <h2>Por comprar</h2>
-        {shoppingList.length ? (
-          <div className="shopping-list">
-            {shoppingList.map((roll) => {
-              const inventoryLevel = inventoryLevelForRoll(roll);
-
-              return (
-                <div key={roll.id}>
-                  <span className="mini-swatch" style={{ backgroundColor: roll.color_hex }} />
-                  <span>
-                    {roll.brand} {roll.product_line} {roll.color_name}
-                    <small className={inventoryLevelClass(inventoryLevel)}>
-                      {inventoryLevelLabels[inventoryLevel]}
-                    </small>
-                  </span>
-                  <strong>{Math.round(roll.available_weight_g)} g</strong>
-                </div>
-              );
-            })}
+      <section className="panel shopping-panel" aria-labelledby="restock-title">
+        <div className="section-head">
+          <div>
+            <h2 id="restock-title">{spoolText("restock.title")}</h2>
+            <p className="restock-intro">{spoolText("restock.intro")}</p>
           </div>
+          <span>{restockNeeded.length}</span>
+        </div>
+        {restockNeeded.length ? (
+          <>
+            <h3 className="restock-heading">{spoolText("restock.need")}</h3>
+            <div className="restock-list">{restockNeeded.map(renderRestockCard)}</div>
+          </>
         ) : (
-          <p className="empty-state">No hay rollos bajos por ahora.</p>
+          <p className="empty-state">{spoolText(restockBacked.length ? "restock.noneBacked" : "restock.none")}</p>
+        )}
+        <p className="restock-sr" id="restock-where-help">{spoolText("restock.whereHelp")}</p>
+        {restockBacked.length > 0 && (
+          <div className="restock-backed">
+            <button className="restock-backed-toggle" type="button" aria-expanded={showBackedRestock} aria-controls="restock-backed-list"
+              onClick={() => setShowBackedRestock((value) => !value)}>
+              <span>{spoolText("restock.backed", { count: restockBacked.length })}</span>
+              <small>{spoolText("restock.backedHelp")}</small>
+            </button>
+            {showBackedRestock && <div className="restock-list" id="restock-backed-list">{restockBacked.map(renderRestockCard)}</div>}
+          </div>
         )}
       </section>
 
