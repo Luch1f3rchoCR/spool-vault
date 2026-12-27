@@ -4,8 +4,7 @@ Refs #N si es parcial o queda aceptación/despliegue pendiente.
 Closes #N solo si merge satisface el criterio completo. -->
 
 ## Cambios
-- 
-
+- Resumen del cambio
 ## Verificación y riesgos
 - Pruebas/evidencia:
 - Cambios de esquema, datos o infraestructura:
