@@ -18,8 +18,7 @@ Qué queda fuera:
 Dependencias / casos relacionados:
 
 ## Criterios de aceptación
-- [ ] 
-
+- [ ] Criterio verificable
 ## Seguimiento
 Estado y responsable:
 Autorizaciones / límites:
