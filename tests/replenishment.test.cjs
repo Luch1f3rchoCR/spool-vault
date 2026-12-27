@@ -67,4 +67,14 @@ test('linked projects by ID: recipe vs real production, homonyms kept apart, no 
     ['p2', 'Holder', 30, 1, 0, 0]
   ]);
   assert.equal(result[0].archived, true);
+  // #103: only logs linked by project_id count, as "without a print"; production
+  // logs and free-text names never add on top of runs.
+  const logs = [
+    {roll_id:'a', project_id:'p2', project_name:'Holder', grams_used:12.5, consumed_at:'2026-12-27'},
+    {roll_id:'a', project_id:null, project_name:'Holder', grams_used:60, consumed_at:'2026-12-20', notes:'production-run:r1'},
+    {roll_id:'a', project_name:'Panel', grams_used:7, consumed_at:'2026-12-25'},
+    {roll_id:'z', project_id:'p1', project_name:'Holder', grams_used:9, consumed_at:'2026-12-27'}
+  ];
+  const withLogs = linkedProjects(key, ['a', 'b'], projects, requirements, runs, runFilaments, logs);
+  assert.deepEqual(withLogs.map(p => [p.projectId, p.usedGrams, p.extraGrams]), [['p2', 0, 12.5], ['p3', 120, 0], ['p1', 80, 0]]);
 });

@@ -105,10 +105,12 @@ async function authenticated(browser, width) {
     else if (name === 'production_run_filaments' && get) result = own ? runFilaments : [];
     else if (name === 'print_projects' && get) result = own ? projects : [];
     else if (name === 'project_filament_requirements' && get) result = own ? requirements : [];
-    else if (name === 'record_roll_weight') {
+    else if (name === 'record_roll_weight_v2') {
       assert.equal(own, true);
       const body = request.postDataJSON();
       const target = rolls.find(item => item.id === body.p_roll_id);
+      // #101 contract: the balance the user saw must still be the registered one.
+      if (target.available_weight_g !== body.p_expected_available_weight_g) return route.fulfill({ status: 400, json: { code: 'P0001', hint: 'expected_balance_conflict', message: 'El saldo del rollo cambió mientras lo ajustabas' } });
       const available = body.p_available_weight_g;
       const updated = { ...target, available_weight_g: available, status: available <= 0 ? 'empty' : available <= target.low_threshold_g ? 'low' : 'open' };
       rolls = rolls.map(item => item.id === updated.id ? updated : item);

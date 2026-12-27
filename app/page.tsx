@@ -1560,7 +1560,7 @@ export default function Home() {
   );
   const restockViewProjects = useMemo(
     () => restockView?.kind === "projects"
-      ? linkedProjects(restockView.key, restockViewRolls.map((roll) => roll.id), projects, projectRequirements, productionRuns, productionRunFilaments)
+      ? linkedProjects(restockView.key, restockViewRolls.map((roll) => roll.id), projects, projectRequirements, productionRuns, productionRunFilaments, logs)
       : [],
     [productionRunFilaments, productionRuns, projectRequirements, projects, restockView, restockViewRolls]
   );
@@ -4455,7 +4455,8 @@ export default function Home() {
                       <p>{item.runs
                         ? spoolText("restock.projectUsed", { grams: formatNumber(item.usedGrams, spoolLanguage, { maximumFractionDigits: 2 }),
                           runs: item.runs === 1 ? spoolText("restock.projectRunOne") : spoolText("restock.projectRunMany", { count: item.runs }) })
-                        : spoolText("restock.projectUnused")}</p>
+                        : item.extraGrams ? "" : spoolText("restock.projectUnused")}</p>
+                      {item.extraGrams > 0 && <p>{spoolText("restock.projectExtra", { grams: formatNumber(item.extraGrams, spoolLanguage, { maximumFractionDigits: 2 }) })}</p>}
                     </div>
                     <button className="secondary-action" type="button" aria-label={spoolText("restock.projectOpenLabel", { name: item.name })}
                       onClick={() => openProjectFromRestock(item.projectId)}>

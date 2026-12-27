@@ -82,6 +82,9 @@ export function groupReplenishment<R extends RollInput>(rolls: readonly R[], isL
   return result.sort((a, b) => rank[a.need!] - rank[b.need!] || a.totalGrams - b.totalGrams || a.identity.color_name.localeCompare(b.identity.color_name));
 }
 
+/** Only logs linked by record_consumption_v2 carry project_id; older ones lack it. */
+type LinkedLogInput = { roll_id: string; project_id?: string | null; project_name: string; grams_used: number; consumed_at: string };
+
 export type LinkedProject = {
   projectId: string;
   /** Current project name; the run snapshot only when the project is gone. */
@@ -93,14 +96,18 @@ export type LinkedProject = {
   /** Real usage recorded by production runs with this profile's rolls. */
   usedGrams: number;
   runs: number;
+  /** Grams consumed for the project without a print (#103, linked by ID). */
+  extraGrams: number;
   lastUsedAt: string | null;
 };
 
 /**
  * Projects related to a profile, by project ID only: "in recipe" from
  * project_filament_requirements (exact identity or a preferred roll of the
- * profile) and "used in production" from production_run_filaments of its rolls.
- * Free-text names in consumption logs are never treated as a confirmed link.
+ * profile), "used in production" from production_run_filaments of its rolls,
+ * and "without a print" from consumption logs that carry a project_id (#103).
+ * Free-text names in consumption logs are never treated as a confirmed link,
+ * and production logs (no project_id) are never added on top of their runs.
  */
 export function linkedProjects(
   key: string,
@@ -108,7 +115,8 @@ export function linkedProjects(
   projects: readonly ProjectInput[],
   requirements: readonly RequirementInput[],
   runs: readonly RunInput[],
-  runFilaments: readonly RunFilamentInput[]
+  runFilaments: readonly RunFilamentInput[],
+  logs: readonly LinkedLogInput[] = []
 ): LinkedProject[] {
   const scope = new Set(rollIds);
   const byId = new Map<string, LinkedProject>();
@@ -117,7 +125,7 @@ export function linkedProjects(
     let item = byId.get(projectId);
     if (!item) {
       const project = projectsById.get(projectId);
-      item = { projectId, name: project?.name ?? fallbackName, archived: Boolean(project?.is_archived), plannedGramsPerUnit: 0, recipeLines: 0, usedGrams: 0, runs: 0, lastUsedAt: null };
+      item = { projectId, name: project?.name ?? fallbackName, archived: Boolean(project?.is_archived), plannedGramsPerUnit: 0, recipeLines: 0, usedGrams: 0, runs: 0, extraGrams: 0, lastUsedAt: null };
       byId.set(projectId, item);
     }
     return item;
@@ -141,6 +149,12 @@ export function linkedProjects(
     if (!counted.has(run.id)) { counted.add(run.id); item.runs += 1; }
     runsCounted.set(run.project_id, counted);
     if (!item.lastUsedAt || run.produced_at > item.lastUsedAt) item.lastUsedAt = run.produced_at;
+  }
+  for (const log of logs) {
+    if (!log.project_id || !scope.has(log.roll_id)) continue;
+    const item = entry(log.project_id, log.project_name);
+    item.extraGrams = round2(item.extraGrams + Number(log.grams_used));
+    if (!item.lastUsedAt || log.consumed_at > item.lastUsedAt) item.lastUsedAt = log.consumed_at;
   }
   return [...byId.values()].sort((a, b) => (b.lastUsedAt ?? "").localeCompare(a.lastUsedAt ?? "") || b.usedGrams - a.usedGrams || a.name.localeCompare(b.name));
 }
