@@ -117,3 +117,16 @@ h1, h2, h3, .account-brand, .metrics strong, .roll-side strong {
   .filter-row > .toggle { grid-column: 1 / -1; min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) { .roll-card { transition: none; } }
+/* INV-REC-01a (#101): the card is now a container with an "open details" button
+   and quick actions beside it (no nested buttons). The approved layout moves to
+   the inner button; the details open in a modal, so the list uses the full width. */
+.content-grid { grid-template-columns: minmax(0, 1fr); }
+.roll-list { grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr)); }
+.roll-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; padding: 0; align-content: start; }
+.roll-card-open { grid-template-columns: 64px minmax(0, 1fr); align-items: start; gap: 18px 10px; padding: 18px 18px 12px; border-radius: 14px 14px 0 0; }
+.roll-card-actions { padding: 0 18px 16px; }
+@media (max-width: 780px) {
+  .roll-card { padding: 0; grid-template-columns: minmax(0, 1fr); }
+  .roll-card-open { padding: 12px 12px 10px; gap: 14px 6px; grid-template-columns: 44px minmax(0, 1fr); }
+  .roll-card-actions { padding: 0 12px 12px; }
+}
