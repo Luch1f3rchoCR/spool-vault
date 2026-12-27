@@ -1,7 +1,7 @@
 # DEC-2026-12-27 · Boletas numeradas de desarrollo
 
-**Estado:** ACCEPTED (decisión del fundador el 2026-12-27).  
-**Frente:** Founder HQ / Desarrollo, QA y operación.  
+**Estado:** ACCEPTED (decisión del fundador el 2026-12-27).
+**Frente:** Founder HQ / Desarrollo, QA y operación.
 **Caso de la propia decisión:** [#104](https://github.com/Luch1f3rchoCR/spool-vault/issues/104).
 
 ## Decisión
