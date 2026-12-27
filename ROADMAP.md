@@ -68,7 +68,7 @@ El alcance y las condiciones para ampliar el piloto se mantienen en [Clientes y 
 - [x] Bloquear temporalmente los botones de alta, consumo y peso, mostrando el estado en curso.
 - [x] Eliminar los éxitos parciales del alta de rollos y recuperar operaciones cuyo resultado era incierto.
 - [x] Guardar pesaje + actualización del saldo del rollo en una sola transacción.
-- [ ] INV-REC-01a (#101, PR en borrador): «Actualizar saldo» desde la tarjeta (gramos o balanza) y ficha del filamento en modal; 01b (conciliación múltiple) pendiente de propuesta de concurrencia.
+- [ ] INV-REC-01a (#101, PR en borrador): «Actualizar saldo» desde la tarjeta (gramos o balanza) y ficha del filamento en modal, con saldo esperado comparado en servidor (`record_roll_weight_v2`, migración aditiva sin aplicar); 01b (conciliación múltiple) pendiente de propuesta de concurrencia.
 - [x] Corregir una compra + actualizar el costo vigente del rollo en una sola transacción idempotente.
 - [x] Impedir desde la base de datos que `filament_rolls.spool_id` y el estado del spool puedan quedar desincronizados.
 - [x] Centralizar en la base de datos el estado derivado del rollo según gramos y umbral bajo.

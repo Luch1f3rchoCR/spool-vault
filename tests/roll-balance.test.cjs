@@ -1,7 +1,7 @@
 // INV-REC-01a (#101): pure balance and movement rules. No network or storage.
 const assert = require('node:assert/strict');
 const {test} = require('node:test');
-const {buildBalancePayload, draftGrams, previewBalance, remainingValue, rollShortCode, parsePendingBalance, samePayload, pendingBalanceKey} = require('../lib/roll-balance.ts');
+const {buildBalancePayload, draftGrams, previewBalance, remainingValue, rollShortCode, parsePendingBalance, samePayload, pendingBalanceKey, isBalanceConflict} = require('../lib/roll-balance.ts');
 const {buildRollMovements, movementTotals, productionRunIdFromNotes} = require('../lib/roll-movements.ts');
 
 const roll = {id:'1b2c3d4e-0000-4000-8000-000000000001', status:'low', initial_weight_g:1000, available_weight_g:36, filament_cost_amount:12000, currency:'CRC'};
@@ -75,6 +75,13 @@ test('pending attempts parse defensively and compare by exact payload', () => {
   assert.equal(samePayload(payload, {...payload}), true);
   assert.equal(samePayload(payload, {...payload, p_available_weight_g:1}), false);
   assert.equal(pendingBalanceKey('user-a'), 'proper-roll-balance-pending:user-a');
+});
+
+test('only the v2 expected-balance refusal is a conflict; other rejections are not', () => {
+  assert.equal(isBalanceConflict({code:'P0001', hint:'expected_balance_conflict', message:'El saldo del rollo cambió mientras lo ajustabas'}), true);
+  assert.equal(isBalanceConflict({code:'P0001', message:'El peso disponible debe estar entre cero y el peso inicial'}), false);
+  assert.equal(isBalanceConflict({code:'22023', hint:'expected_balance_conflict'}), false);
+  assert.equal(isBalanceConflict(null), false);
 });
 
 test('movements: production logs count once, adjustments are not consumptions', () => {

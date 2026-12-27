@@ -48,4 +48,6 @@ sql(file("supabase/tests/filament_print_profiles.sql"));
 console.log("PASS print settings, revision history, isolation, rejection and retry checks");
 sql(file("supabase/tests/inventory_value_summary.sql"));
 console.log("PASS joint historical inventory valuation, moving averages, date completion, isolation and retry checks");
+sql(file("supabase/tests/roll_weight_expected_balance.sql"));
+console.log("PASS expected-balance weighing: conflict, replay, changed retry, v1 compatibility, archived, isolation and rollback");
 console.log(sql("select count(*) as remaining_test_users from auth.users;"));

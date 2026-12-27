@@ -69,16 +69,24 @@ async function authenticated(browser, width) {
     else if (name === 'weighing_events' && request.method() === 'GET') result = own ? events : [];
     else if (name === 'consumption_logs' && request.method() === 'GET') result = own ? [projectLog] : [];
     else if (name === 'production_runs' && request.method() === 'GET') result = own ? [run] : [];
-    else if (name === 'record_roll_weight') {
+    else if (name === 'record_roll_weight') { writes.push('record_roll_weight v1'); return route.abort(); }
+    else if (name === 'record_roll_weight_v2') {
       assert.equal(own, true, 'only account A adjusts its rolls');
       const body = request.postDataJSON();
       calls.push(body);
       if (hold) await hold.promise;
-      // Same contract as the database: replay by request_id returns the stored result.
+      if (typeof body.p_expected_available_weight_g !== 'number') return route.fulfill({ status: 400, json: { code: '22023', message: 'Saldo esperado requerido' } });
+      // Same contract as the database: replay by request_id returns the stored
+      // result; the same id with other data is refused; a stale expected balance
+      // conflicts under the lock and writes nothing.
       let saved = results.get(body.p_request_id);
-      if (saved) saved = { ...saved, replayed: true };
+      if (saved) {
+        if (JSON.stringify({ ...saved.body }) !== JSON.stringify(body)) return route.fulfill({ status: 400, json: { code: '22023', message: 'Esta operación ya existe con datos diferentes' } });
+        saved = { ...saved, replayed: true };
+      }
       else {
         const target = rolls.find(item => item.id === body.p_roll_id);
+        if (target.available_weight_g !== body.p_expected_available_weight_g) return route.fulfill({ status: 400, json: { code: 'P0001', hint: 'expected_balance_conflict', message: 'El saldo del rollo cambió mientras lo ajustabas', details: JSON.stringify({ available_weight_g: target.available_weight_g }) } });
         const available = body.p_measurement_kind === 'scale' ? Math.round((body.p_gross_weight_g - body.p_tare_weight_g) * 100) / 100 : body.p_available_weight_g;
         if (available < 0 || available > target.initial_weight_g) return route.fulfill({ status: 400, json: { code: 'P0001', message: 'El peso disponible debe estar entre cero y el peso inicial' } });
         const updated = { ...target, available_weight_g: available, status: available <= 0 ? 'empty' : available <= target.low_threshold_g ? 'low' : 'open' };
@@ -88,10 +96,10 @@ async function authenticated(browser, width) {
           tare_confidence: body.p_tare_confidence, weight_source: body.p_weight_source, notes: body.p_notes, measured_at: new Date().toISOString() };
         events = [event, ...events];
         saved = { roll: updated, event, replayed: false };
-        results.set(body.p_request_id, saved);
+        results.set(body.p_request_id, { ...saved, body });
       }
       if (mode === 'lose') { mode = 'normal'; return route.fulfill({ status: 503, json: { message: 'Simulated lost response after commit' } }); }
-      result = saved;
+      result = { roll: saved.roll, event: saved.event, replayed: saved.replayed };
     }
     else if (request.method() !== 'GET' && !['claim_tester_membership', 'inventory_value_summary'].includes(name)) { writes.push(name); return route.abort(); }
     return route.fulfill({ json: result });
@@ -225,6 +233,35 @@ async function authenticated(browser, width) {
   assert.match(await modal.locator('.roll-balance-current').innerText(), /700 g/, 'the modal shows the fresh balance');
   await modal.getByRole('button', { name: 'Cancelar' }).click();
 
+  // 5b · The race the client re-read cannot see: a consumption commits between
+  // the re-read and the RPC. v2 refuses it under the lock and nothing is written;
+  // a new measurement is a new operation with a new request id.
+  {
+    let releaseRace; hold = { promise: new Promise(resolve => { releaseRace = resolve; }) };
+    modal = await quickBalance(IDS.full, 'Black');
+    await modal.getByLabel('Filamento disponible (g)').fill('600');
+    await modal.getByLabel('Motivo').selectOption('count');
+    const sentBeforeRace = calls.length, eventsBeforeRace = events.length;
+    await modal.getByRole('button', { name: /Guardar saldo · 700 → 600 g/ }).click();
+    for (let i = 0; i < 100 && calls.length === sentBeforeRace; i++) await page.waitForTimeout(20);
+    const raced = calls[calls.length - 1];
+    assert.equal(raced.p_expected_available_weight_g, 700, 'the balance the user saw is sent');
+    rolls = rolls.map(item => item.id === IDS.full ? { ...item, available_weight_g: 690 } : item);
+    releaseRace(); hold = null;
+    await modal.getByRole('alert').filter({ hasText: 'cambió a 690 g' }).waitFor();
+    await page.screenshot({ path: path.join(evidence, `balance-conflict-${width}.png`) });
+    assert.equal(events.length, eventsBeforeRace, 'a conflicting measurement writes nothing');
+    assert.match(await modal.locator('.roll-balance-current').innerText(), /690 g/, 'the modal shows the balance after the race');
+    assert.equal(await page.locator('.roll-balance-banner').count(), 0, 'a definite conflict leaves no pending attempt');
+    await modal.getByLabel('Filamento disponible (g)').fill('700');
+    await modal.getByRole('button', { name: /Guardar saldo · 690 → 700 g/ }).click();
+    await balanceDialog().waitFor({ state: 'detached' });
+    const remeasured = calls[calls.length - 1];
+    assert.notEqual(remeasured.p_request_id, raced.p_request_id, 'a new measurement is a new operation');
+    assert.equal(remeasured.p_expected_available_weight_g, 690);
+    assert.match(await card(IDS.full).innerText(), /700 g/);
+  }
+
   // 6 · Archived roll: blocked because saving would reactivate it.
   await card(IDS.old).locator('.roll-card-open').click();
   const archivedDetail = page.getByRole('dialog', { name: 'Archivado Gris', exact: true });
@@ -261,7 +298,7 @@ async function authenticated(browser, width) {
   await page.goto(`${base}/?roll=${IDS.up}`);
   await page.getByRole('dialog', { name: 'Jade White', exact: true }).waitFor();
   assert.deepEqual(errors, []);
-  console.log(`PASS ${width}px authenticated: 36→0 and 80→110 without page scroll, lost response retried and recovered after reload without duplicates, limits and scale gross−tare, stale balance blocked, archived blocked, account switch isolated, details tabs/history/costs, deep link`);
+  console.log(`PASS ${width}px authenticated: 36→0 and 80→110 without page scroll, lost response retried and recovered after reload without duplicates, limits and scale gross−tare, stale balance blocked before sending and refused by the server under the lock, archived blocked, account switch isolated, details tabs/history/costs, deep link`);
   await context.close();
 }
 

@@ -68,7 +68,7 @@ import {
 import { RollEditModal, type EditableRollValues } from "@/components/roll-edit-modal";
 import { RollBalanceModal, type BalanceOutcome } from "@/components/roll-balance-modal";
 import { RollMovements } from "@/components/roll-movements";
-import { pendingBalanceKey, parsePendingBalance, rollShortCode, samePayload, type BalanceMode, type BalancePayload, type PendingBalance } from "@/lib/roll-balance";
+import { isBalanceConflict, pendingBalanceKey, parsePendingBalance, rollShortCode, samePayload, type BalanceMode, type BalancePayload, type PendingBalance } from "@/lib/roll-balance";
 import { buildRollMovements, movementTotals } from "@/lib/roll-movements";
 import { demoLogs, demoRolls } from "@/lib/demo-data";
 import {
@@ -2859,7 +2859,7 @@ export default function Home() {
   }
 
   // INV-REC-01a (#101): every balance correction (typed net grams or scale) goes
-  // through record_roll_weight unchanged. The exact payload is stored per account
+  // through record_roll_weight_v2 (additive; v1 stays for older clients). The exact payload is stored per account
   // before sending; while its outcome is uncertain only that payload may be
   // retried, and a definite validation rejection frees the user to correct it.
   async function saveRollBalance(payload: BalancePayload, before: number): Promise<BalanceOutcome> {
@@ -2915,9 +2915,15 @@ export default function Home() {
           }
         }
         setPendingBalance(attempt);
-        let response: { data: unknown; error: { code?: string; message?: string } | null; status: number } | null = null;
+        let response: { data: unknown; error: { code?: string; message?: string; hint?: string } | null; status: number } | null = null;
         try {
-          response = await supabase.rpc("record_roll_weight", { p_request_id: attempt.id, ...attempt.payload });
+          // v2 compares the balance the user saw with the registered one under the
+          // roll lock, so a measurement can never overwrite a concurrent consumption.
+          response = await supabase.rpc("record_roll_weight_v2", {
+            p_request_id: attempt.id,
+            p_expected_available_weight_g: attempt.before,
+            ...attempt.payload
+          });
         } catch { response = null; }
         // The account changed while saving: keep the attempt for its owner and
         // show nothing of it to the current account.
@@ -2927,6 +2933,21 @@ export default function Home() {
           if (classifyOrderFailure(error, status) === "rejected") {
             try { window.sessionStorage.removeItem(pendingBalanceKey(ownerId)); } catch { /* storage unavailable */ }
             setPendingBalance(null);
+            if (isBalanceConflict(error)) {
+              // Nothing was written. Show the registered balance; a new
+              // measurement is a new operation with a new request id.
+              const { data: fresh } = await supabase.from("filament_rolls").select("*").eq("id", roll.id).limit(1);
+              if (activeUserId.current !== ownerId) return "rejected";
+              const current = Array.isArray(fresh) ? fresh[0] as FilamentRoll | undefined : undefined;
+              if (current) {
+                const freshRoll = normalizeRollData(current);
+                setRolls((items) => items.map((item) => item.id === freshRoll.id ? freshRoll : item));
+                setSyncNote(`El saldo de este rollo cambió a ${Number(freshRoll.available_weight_g)} g mientras lo ajustabas. Revisá el nuevo valor; no se guardó nada.`);
+              } else {
+                setSyncNote("El saldo de este rollo cambió mientras lo ajustabas. Recargá para ver el valor actual; no se guardó nada.");
+              }
+              return "rejected";
+            }
             setSyncNote(error?.message ?? "El saldo fue rechazado.");
             return "rejected";
           }

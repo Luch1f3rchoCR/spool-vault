@@ -1,7 +1,8 @@
 // INV-REC-01a (#101): one pure rule for "Actualizar saldo", whether the user
 // types the net filament grams or weighs the whole roll (gross − tare). It feeds
-// the existing record_roll_weight RPC unchanged: a physical adjustment is a
-// weighing event, never a consumption. Self-contained so Node can run it.
+// record_roll_weight_v2, which adds the balance the user saw so the server can
+// refuse a stale measurement: a physical adjustment is a weighing event, never
+// a consumption. Self-contained so Node can run it.
 
 export type BalanceMode = "net" | "scale";
 export type BalanceReason = "count" | "exhausted" | "scale_check" | "correction" | "other";
@@ -31,7 +32,8 @@ export type BalanceDraft = {
   notes: string;
 };
 
-/** Exactly the arguments sent to record_roll_weight (besides p_request_id). */
+/** The arguments sent to record_roll_weight_v2 besides p_request_id and
+ * p_expected_available_weight_g (the attempt's `before`). */
 export type BalancePayload = {
   p_roll_id: string;
   p_measurement_kind: "manual" | "scale";
@@ -177,4 +179,10 @@ export function parsePendingBalance(raw: string | null): PendingBalance | null {
 export function samePayload(a: BalancePayload, b: BalancePayload) {
   const keys = Object.keys(a).sort() as (keyof BalancePayload)[];
   return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
+}
+
+/** record_roll_weight_v2 refused the measurement because the registered balance
+ * changed under the roll lock. Nothing was written; it is a definite rejection. */
+export function isBalanceConflict(error: { code?: string | null; hint?: string | null } | null | undefined) {
+  return error?.code === "P0001" && error?.hint === "expected_balance_conflict";
 }
