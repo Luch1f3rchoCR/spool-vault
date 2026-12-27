@@ -2810,6 +2810,92 @@ textarea:focus {
   font-size: 0.68rem;
 }
 
+/* INV-REPL-01 (#102): «Por comprar» grouped by exact filament profile. */
+.restock-intro { margin: 4px 0 0; color: var(--proper-muted); font-size: 0.84rem; }
+.restock-heading { margin: 14px 0 8px; font-size: 0.82rem; letter-spacing: 0.04em; text-transform: uppercase; color: var(--proper-muted); }
+.restock-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 10px; }
+.restock-card {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--proper-line);
+  border-left: 4px solid var(--proper-clay);
+  border-radius: 12px;
+  background: var(--proper-paper);
+  min-width: 0;
+}
+.restock-card.restock-empty { border-left-color: #A63D2F; }
+.restock-card.restock-backed { border-left-color: var(--proper-green); background: var(--proper-surface); }
+.restock-card-main { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 10px; }
+.restock-swatch { width: 40px; height: 40px; border-radius: 50%; border: 3px solid var(--proper-paper); box-shadow: 0 0 0 1px var(--proper-line); }
+.restock-identity { min-width: 0; }
+.restock-identity h4 { margin: 0; font-size: 1rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.restock-identity p { margin: 2px 0 0; color: var(--proper-muted); font-size: 0.8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.restock-hex { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.restock-status { padding: 3px 9px; border-radius: 999px; font-size: 0.72rem; font-weight: 800; white-space: nowrap; background: #F7E3DC; color: #8A3B26; }
+.restock-status-empty { background: #F3D6D1; color: #7D2418; }
+.restock-status-backed { background: var(--proper-soft-sage); color: var(--proper-green); }
+.restock-facts { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 0.82rem; color: var(--proper-muted); }
+.restock-facts strong { color: var(--proper-ink); font-size: 0.92rem; }
+.restock-rolls summary { cursor: pointer; font-size: 0.82rem; font-weight: 700; color: var(--proper-green); }
+.restock-rolls summary:focus-visible { outline: 2px solid var(--proper-green); outline-offset: 2px; border-radius: 4px; }
+.restock-rolls ul { display: grid; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
+.restock-rolls button {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 38px;
+  padding: 6px 10px;
+  border: 1px solid var(--proper-line);
+  border-radius: 8px;
+  background: var(--proper-paper);
+  color: var(--proper-ink);
+  text-align: left;
+  cursor: pointer;
+}
+.restock-rolls button:hover { border-color: var(--proper-green); }
+.restock-rolls .inventory-level { margin: 0; padding: 2px 7px; font-size: 0.68rem; }
+.restock-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.restock-actions button { min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; min-height: 40px; padding: 8px 10px; font-size: 0.82rem; line-height: 1.2; text-align: center; }
+.restock-actions .primary-action { grid-column: 1 / -1; }
+.restock-actions .restock-where { grid-column: 1 / -1; min-height: 34px; border-style: dashed; color: var(--proper-muted); background: transparent; cursor: not-allowed; }
+.restock-backed { margin-top: 14px; }
+.restock-backed-toggle {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--proper-line);
+  border-radius: 10px;
+  background: var(--proper-surface);
+  color: var(--proper-ink);
+  text-align: left;
+  font-weight: 800;
+  cursor: pointer;
+}
+.restock-backed-toggle small { color: var(--proper-muted); font-weight: 500; }
+.restock-backed-toggle[aria-expanded="true"] { border-color: var(--proper-green); }
+.restock-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.restock-modal { width: min(760px, 100%); }
+.restock-modal-scope { margin: 0 0 12px; color: var(--proper-muted); font-size: 0.86rem; }
+.restock-projects { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.restock-projects li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 12px; border: 1px solid var(--proper-line); border-radius: 10px; }
+.restock-projects p { margin: 2px 0 0; color: var(--proper-muted); font-size: 0.84rem; }
+.restock-projects .secondary-action { display: inline-flex; align-items: center; gap: 6px; width: auto; padding: 0 12px; }
+.restock-archived { margin-left: 8px; padding: 1px 7px; border-radius: 999px; background: var(--proper-surface); font-size: 0.7rem; }
+.project-card.focused { outline: 2px solid var(--proper-green); outline-offset: 2px; }
+@media (max-width: 520px) {
+  .restock-list { grid-template-columns: 1fr; }
+  .restock-card-main { grid-template-columns: 36px minmax(0, 1fr); }
+  .restock-swatch { width: 36px; height: 36px; }
+  .restock-status { grid-column: 2; justify-self: start; }
+  .restock-projects li { grid-template-columns: 1fr; }
+  .restock-projects .secondary-action { width: 100%; justify-content: center; }
+}
+
 .mini-swatch {
   width: 22px;
   height: 22px;
