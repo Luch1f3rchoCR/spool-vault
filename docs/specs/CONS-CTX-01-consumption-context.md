@@ -1,6 +1,6 @@
 # CONS-CTX-01 — Consumo con proyecto o consumo individual (#103)
 
-**Estado:** IMPLEMENTADO EN PR (borrador) · propuesta de contrato aditivo en DRAFT
+**Estado:** IMPLEMENTADO EN PR (borrador) · contrato aditivo preparado y probado en PostgreSQL aislado, **NO aplicado en Supabase**
 **Tipo:** Feature
 **Ejecutor:** JC
 
@@ -40,25 +40,26 @@ Fallos encontrados en el flujo anterior, todos corregidos en este PR:
   - Resultado: queda vinculado por `project_id` y se descuenta una sola vez.
 - **Saldo físico aparte.** «Actualizar saldo» y los pesajes (#101) siguen siendo operaciones separadas; un ajuste no es un consumo.
 
-## Propuesta de contrato aditivo (DRAFT · NO aplicada)
+## Contrato aditivo preparado (2026-12-27 · NO aplicado en Supabase)
 
-**Caso no cubierto:** consumo complementario de un proyecto sin corrida, por ejemplo una pieza reimpresa o un soporte fallido que el usuario quiere imputar al proyecto sin registrar una impresión.
+Autorizado por Founder HQ solo para desarrollo y PostgreSQL aislado. Migración `supabase/migrations/20261227170000_consumption_project_link.sql`.
 
-**Propuesta mínima** (una migración nueva y aditiva):
+**Caso cubierto:** consumo de un proyecto sin impresión (purga, prueba de color, pieza suelta).
 
-1. `alter table public.consumption_logs add column project_id uuid null`, con una FK compuesta del mismo dueño hacia `print_projects (id, user_id)` mediante una restricción única `(id, user_id)`. El valor es nulo en todo el histórico, que no se reescribe.
-2. Una función nueva `record_consumption_v2(p_request_id, p_roll_id, p_project_id uuid null, p_description text, p_grams_used, p_consumed_at, p_notes)`, con SECURITY INVOKER:
-   - Toma el mismo bloqueo consultivo y de fila que v1.
-   - Valida que el proyecto pertenezca a `auth.uid()` y no esté archivado.
-   - Guarda `project_name` como instantánea del nombre en ese momento y `project_id` como vínculo real.
-   - Compara el payload al repetir con el mismo `request_id`; si difiere, lo rechaza, en lugar de devolver otro resultado.
-   - `record_consumption` (v1) queda intacta.
-3. **Semántica de costo y contabilidad:** el consumo complementario es un costo adicional del proyecto, no de una corrida. Los reportes de producción no lo suman a ninguna corrida, y `project_id` permite mostrarlo en la ficha del proyecto sin contarlo dos veces.
-4. **Pruebas en PostgreSQL aislado:** éxito, rechazo por proyecto ajeno o archivado, repetición idéntica, repetición con payload distinto, aislamiento por RLS y exportación (`export_my_data`).
-
-Requiere autorización del fundador antes de crear la migración y antes de cualquier aplicación en Supabase alojado.
+1. **Esquema:** `consumption_logs.project_id uuid` nulable, con FK compuesta del mismo dueño hacia `print_projects (id, user_id)` (índice único nuevo `print_projects_id_user_idx`) y `on delete set null (project_id)`. Requiere PostgreSQL 15 o superior. El histórico queda en NULL; no se infiere ningún vínculo por nombre.
+2. **Función:** `record_consumption_v2(p_request_id uuid, p_values jsonb)`, SECURITY INVOKER, `execute` solo para `authenticated`.
+   - Usa la misma clave consultiva y la misma búsqueda por `(user_id, request_id)` que v1: un `request_id` es una sola operación en ambas versiones (probado también con dos sesiones concurrentes).
+   - Repetición idéntica: devuelve el resultado original. Con otros datos: `22023` «ya existe con datos diferentes» (el cliente lo trata como incierto). Una solicitud de v1 repetida por v2 se compara con lo que v1 guardó; v1 repitiendo una de v2 devuelve el resultado guardado (v1 sin cambios).
+   - Con proyecto: valida dueño y que no esté archivado (bloqueo `for share` contra un borrado concurrente) y guarda el nombre del proyecto como instantánea, ignorando el texto del cliente. Sin proyecto: exige la descripción.
+   - Rechaza rollo archivado, gramos ≤ 0, más de dos decimales o por encima del saldo, fecha futura y notas que imiten el marcador `production-run:`.
+   - Costo congelado con la misma regla que v1.
+3. **Contabilidad:** el consumo sin impresión no entra en ninguna corrida ni en `production_run_*`; `complete_production_run_v4` no cambia. Probado: corrida de 180 g + consumo vinculado de 12,5 g = una resta cada uno, sin duplicación.
+4. **Archivo, renombrado y borrado:** archivar o renombrar el proyecto conserva el vínculo y la instantánea. Borrarlo pone `project_id` en NULL y conserva el log, su nombre y su costo (misma regla que `production_runs`). No hay cascada destructiva.
+5. **Exportación:** `export_my_data` incluye `project_id` sin cambios en la función, solo para los logs propios.
+6. **Cliente (PR #108):** uso individual y «Consumo sin impresión» del proyecto usan v2; «Lo imprimí» sigue por producción. **Orden de publicación:** aplicar la migración antes de desplegar este cliente. Revertir el cliente no requiere cambios en la base.
+7. **Pruebas:** `supabase/tests/consumption_project_link.sql` y la carrera E de `tests/local-database-races.cjs`.
 
 ## Verificación
 
-- `tests/consumption.test.cjs` (4 casos).
-- `tests/consumption.browser.cjs`, a 320, 390 y 1280 px autenticado más modo local a 390 px. Cubre: validación, respuesta perdida, recarga, reintento exacto, cambio de cuenta durante la solicitud, proyecto por ID mediante producción, homónimos, receta sin el material, renombrado, una sola resta y ausencia de corridas falsas.
+- `tests/consumption.test.cjs` (5 casos).
+- `tests/consumption.browser.cjs`, a 320, 390 y 1280 px autenticado más modo local a 390 px. Cubre: validación, respuesta perdida, recarga, reintento exacto, cambio de cuenta durante la solicitud, proyecto por ID mediante producción, homónimos, receta sin el material, renombrado, una sola resta, ausencia de corridas falsas y consumo sin impresión vinculado por ID.

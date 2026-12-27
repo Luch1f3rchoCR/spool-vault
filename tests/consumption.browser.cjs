@@ -1,5 +1,5 @@
 // CONS-CTX-01 (#103) · local production build only; Supabase is simulated.
-// One "Registrar consumo" modal: individual use through record_consumption with
+// One "Registrar consumo" modal: individual use through record_consumption_v2 with
 // an explicit description (validation, lost response, reload, exact retry),
 // an account switch in flight, and use for a project chosen by ID that
 // continues in its production form (complete_production_run_v4) — subtracted
@@ -72,28 +72,37 @@ async function authenticated(browser, width) {
     else if (name === 'production_run_filaments' && get) result = own ? runFilaments : [];
     else if (name === 'print_projects' && get) result = own ? projects : [];
     else if (name === 'project_filament_requirements' && get) result = own ? requirements : [];
-    else if (name === 'record_consumption') {
+    else if (name === 'record_consumption') { writes.push('record_consumption v1'); return route.abort(); }
+    else if (name === 'record_consumption_v2') {
       assert.equal(own, true, 'only account A records its usage');
-      const body = request.postDataJSON();
+      const raw = request.postDataJSON(), v = raw.p_values;
+      const body = { p_request_id: raw.p_request_id, p_roll_id: v.roll_id, p_project_id: v.project_id, p_project_name: v.project_name, p_grams_used: v.grams_used, p_consumed_at: v.consumed_at, p_notes: v.notes };
       consumptionCalls.push(body);
       if (hold) await hold.promise;
-      // Same contract as the database: replay by request_id returns the stored result.
+      // Same contract as the database: replay by request_id returns the stored
+      // result, other data with the same id is refused, a project is linked by
+      // its ID and its name is the server's snapshot.
       let saved = consumptionResults.get(body.p_request_id);
-      if (saved) saved = { ...saved, replayed: true };
+      if (saved) {
+        if (JSON.stringify(saved.body) !== JSON.stringify(body)) return route.fulfill({ status: 400, json: { code: '22023', message: 'Esta operación ya existe con datos diferentes' } });
+        saved = { ...saved, replayed: true };
+      }
       else {
+        const linked = body.p_project_id ? projects.find(item => item.id === body.p_project_id && !item.is_archived) : null;
+        if (body.p_project_id && !linked) return route.fulfill({ status: 400, json: { code: 'P0001', message: 'Proyecto no encontrado' } });
         const target = rolls.find(item => item.id === body.p_roll_id);
         if (body.p_grams_used > target.available_weight_g) return route.fulfill({ status: 400, json: { code: 'P0001', message: 'El consumo supera los gramos disponibles' } });
         const after = Math.round((target.available_weight_g - body.p_grams_used) * 100) / 100;
         const updated = { ...target, available_weight_g: after, status: after <= 0 ? 'empty' : after <= target.low_threshold_g ? 'low' : 'open' };
         rolls = rolls.map(item => item.id === updated.id ? updated : item);
-        const log = { id: `log-${logs.length + 1}`, roll_id: target.id, project_name: body.p_project_name, grams_used: body.p_grams_used, consumed_at: body.p_consumed_at,
+        const log = { id: `log-${logs.length + 1}`, roll_id: target.id, project_id: body.p_project_id, project_name: linked ? linked.name : body.p_project_name, grams_used: body.p_grams_used, consumed_at: body.p_consumed_at,
           notes: body.p_notes, cost_amount: body.p_grams_used * 12, currency: 'CRC', request_id: body.p_request_id };
         logs = [log, ...logs];
         saved = { roll: updated, log, replayed: false };
-        consumptionResults.set(body.p_request_id, saved);
+        consumptionResults.set(body.p_request_id, { ...saved, body });
       }
       if (mode === 'lose') { mode = 'normal'; return route.fulfill({ status: 503, json: { message: 'Simulated lost response after commit' } }); }
-      result = saved;
+      result = { roll: saved.roll, log: saved.log, replayed: saved.replayed };
     }
     else if (name === 'complete_production_run_v4') {
       assert.equal(own, true);
@@ -172,7 +181,7 @@ async function authenticated(browser, width) {
   assert.equal(await page.evaluate(id => sessionStorage.getItem(`proper-consumption-pending:${id}`), users.a.id), null, 'the committed attempt is recognised by its request_id');
   assert.match(await card(ID.black).innerText(), /\b95 g/);
   assert.equal(consumptionCalls.length, 1);
-  assert.deepEqual(first, { p_request_id: first.p_request_id, p_roll_id: ID.black, p_project_name: LABEL, p_grams_used: 25, p_consumed_at: first.p_consumed_at, p_notes: null });
+  assert.deepEqual(first, { p_request_id: first.p_request_id, p_roll_id: ID.black, p_project_id: null, p_project_name: LABEL, p_grams_used: 25, p_consumed_at: first.p_consumed_at, p_notes: null });
 
   // Lost response again, then the user tries to edit: only the original payload may be retried.
   modal = await openConsume(ID.black, 'Black');
@@ -262,11 +271,31 @@ async function authenticated(browser, width) {
   assert.match(await modal.getByRole('radiogroup', { name: 'Proyectos' }).innerText(), /Holder SKÅDIS[\s\S]*Su receta pide este filamento/);
   const sizes = await page.evaluate(() => ({ width: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth }));
   assert.ok(sizes.scroll <= sizes.width + 1, 'no horizontal overflow');
-  await page.keyboard.press('Escape');
+
+  // 4 · Consumption for a project without a print (purge): linked by ID through
+  //     record_consumption_v2, no production run, subtracted once.
+  const projectOptions = modal.getByRole('radiogroup', { name: 'Proyectos' }).locator('label');
+  await projectOptions.filter({ hasText: 'Holder SKÅDIS' }).click();
+  await modal.getByText('Consumo sin impresión', { exact: true }).click();
+  await modal.getByLabel('Gramos usados').fill('12.5');
+  await modal.getByLabel('Notas (opcional)').fill('Purga de cambio de color');
+  await modal.getByText(/Se guarda vinculado a Holder SKÅDIS por su ID/).waitFor();
+  await page.screenshot({ path: path.join(evidence, `consume-extra-${width}.png`) });
+  const runsBeforeExtra = runCalls.length;
+  await modal.getByRole('button', { name: 'Descontar 12,5 g' }).click();
+  await dialog().waitFor({ state: 'detached' });
+  const extra = consumptionCalls[consumptionCalls.length - 1];
+  assert.equal(extra.p_project_id, P1, 'linked by project ID, not by name');
+  assert.equal(extra.p_grams_used, 12.5);
+  assert.equal(runCalls.length, runsBeforeExtra, 'no production run is fabricated');
+  assert.equal(logs[0].project_id, P1);
+  assert.equal(logs[0].project_name, 'Holder SKÅDIS', 'the stored name is the project snapshot');
+  assert.equal(rolls.find(item => item.id === ID.black).available_weight_g, 47.5, '60 − 12,5 g subtracted once');
+  assert.match(await card(ID.black).innerText(), /\b48 g/, 'the card shows the new balance (rounded)');
 
   assert.deepEqual(writes, [], 'no other write');
   assert.deepEqual(errors, []);
-  console.log(`PASS ${width}px authenticated: individual use (validation, lost response, reload, exact retry), account switch in flight, project by ID via production (homonyms, no recipe, rename), subtracted once`);
+  console.log(`PASS ${width}px authenticated: individual use (validation, lost response, reload, exact retry), account switch in flight, project by ID via production (homonyms, no recipe, rename), project consumption without a print linked by ID, subtracted once`);
   await context.close();
 }
 

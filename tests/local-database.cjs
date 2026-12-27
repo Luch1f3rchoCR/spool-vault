@@ -50,4 +50,6 @@ sql(file("supabase/tests/inventory_value_summary.sql"));
 console.log("PASS joint historical inventory valuation, moving averages, date completion, isolation and retry checks");
 sql(file("supabase/tests/roll_weight_expected_balance.sql"));
 console.log("PASS expected-balance weighing: conflict, replay, changed retry, v1 compatibility, archived, isolation and rollback");
+sql(file("supabase/tests/consumption_project_link.sql"));
+console.log("PASS consumption project link: owner FK, v1/v2 idempotency, no double count with production, archive/delete history, export");
 console.log(sql("select count(*) as remaining_test_users from auth.users;"));

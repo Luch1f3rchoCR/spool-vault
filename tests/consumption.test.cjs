@@ -13,7 +13,7 @@ const build = (r, d) => c.buildConsumptionPayload(r, d, label, '2026-12-27');
 test('individual use: explicit operation description, historical cost, never a project name', () => {
   const result = build(roll(), draft({ description: '  torre   de temperatura ', notes: ' PLA nuevo ' }));
   assert.equal(result.ok, true);
-  assert.deepEqual(result.payload, { p_roll_id: 'r1', p_project_name: 'Uso individual · Prueba o calibración · torre de temperatura', p_grams_used: 25, p_consumed_at: '2026-12-27', p_notes: 'PLA nuevo' });
+  assert.deepEqual(result.payload, { p_roll_id: 'r1', p_project_id: null, p_project_name: 'Uso individual · Prueba o calibración · torre de temperatura', p_grams_used: 25, p_consumed_at: '2026-12-27', p_notes: 'PLA nuevo' });
   assert.deepEqual(result.preview, { before: 120, after: 95, cost: 300 });
   assert.equal(build(roll({ filament_cost_amount: null }), draft()).preview.cost, null, 'no invented cost');
 });
@@ -44,6 +44,18 @@ test('pending attempt: parsed strictly and compared field by field', () => {
   assert.equal(c.pendingConsumptionKey('u1'), 'proper-consumption-pending:u1');
   assert.equal(c.sameConsumption(payload, { ...payload }), true);
   assert.equal(c.sameConsumption(payload, { ...payload, p_grams_used: 26 }), false, 'an edited usage is another operation');
+});
+
+test('project consumption without a print: linked by ID, no purpose needed, same validation', () => {
+  const project = { id: 'p1', name: 'Panel SKÅDIS' };
+  const result = c.buildConsumptionPayload(roll(), draft({ purpose: '', grams: '12.5', notes: ' purga ' }), label, '2026-12-27', project);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.payload, { p_roll_id: 'r1', p_project_id: 'p1', p_project_name: 'Panel SKÅDIS', p_grams_used: 12.5, p_consumed_at: '2026-12-27', p_notes: 'purga' });
+  assert.equal(c.buildConsumptionPayload(roll(), draft({ grams: '121' }), label, '2026-12-27', project).error, 'aboveBalance');
+  assert.equal(c.buildConsumptionPayload(roll({ status: 'archived' }), draft(), label, '2026-12-27', project).error, 'archived');
+  assert.deepEqual(c.consumptionValues(result.payload), { roll_id: 'r1', project_id: 'p1', project_name: 'Panel SKÅDIS', grams_used: 12.5, consumed_at: '2026-12-27', notes: 'purga' });
+  const legacy = { id: 'req-0', payload: { p_roll_id: 'r1', p_project_name: 'x', p_grams_used: 1, p_consumed_at: '2026-12-27', p_notes: null }, before: 120, startedAt: 'x' };
+  assert.equal(c.parsePendingConsumption(JSON.stringify(legacy)).payload.p_project_id, null, 'an older pending attempt is individual use');
 });
 
 test('project fit by ID: exact filament, then same material, else none; homonyms independent', () => {

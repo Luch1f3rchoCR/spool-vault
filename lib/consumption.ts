@@ -1,10 +1,13 @@
-// CONS-CTX-01 (#103): one "Registrar consumo" flow with two real paths.
-// - Individual use (no project): record_consumption, unchanged. Its required
-//   text field receives an explicit operation description ("Uso individual ·
-//   Calibración"), never a project name, so no link is implied.
-// - For a project: the project is chosen by ID and the usage is recorded as a
-//   production run (complete_production_run_v4), the only contract that stores
-//   project_id; it subtracts the grams once and freezes the cost.
+// CONS-CTX-01 (#103): one "Registrar consumo" flow with real paths only.
+// - Individual use (no project): record_consumption_v2 with project_id null and
+//   an explicit operation description ("Uso individual · Calibración"), never a
+//   project name, so no link is implied.
+// - For a project, printed: the project is chosen by ID and the usage is
+//   recorded as a production run (complete_production_run_v4); it subtracts
+//   the grams once and freezes the cost.
+// - For a project, without a print (purge, test, extra part): record_consumption_v2
+//   with the project's ID; the server stores the project's name as a snapshot.
+//   It never enters a run, so production costs do not count it twice.
 // Self-contained so Node can run it directly.
 
 export type ConsumptionPurpose = "test" | "free" | "waste" | "other";
@@ -22,6 +25,10 @@ export type ConsumptionDraft = { grams: string; date: string; purpose: Consumpti
 
 export type ConsumptionPayload = {
   p_roll_id: string;
+  /** Project linked by ID; null for individual use. */
+  p_project_id: string | null;
+  /** Description for individual use; for a project, its name (display only:
+   * the server stores its own snapshot of the project name). */
   p_project_name: string;
   p_grams_used: number;
   p_consumed_at: string;
@@ -51,7 +58,8 @@ export function buildConsumptionPayload(
   roll: RollInput,
   draft: ConsumptionDraft,
   purposeLabel: (purpose: ConsumptionPurpose) => string,
-  today: string
+  today: string,
+  project?: { id: string; name: string } | null
 ): { ok: true; payload: ConsumptionPayload; preview: ConsumptionPreview } | { ok: false; error: ConsumptionError } {
   if (roll.status === "archived") return { ok: false, error: "archived" };
   const raw = draft.grams.trim().replace(",", ".");
@@ -63,17 +71,26 @@ export function buildConsumptionPayload(
   if (grams > before) return { ok: false, error: "aboveBalance" };
   if (!/^\d{4}-\d{2}-\d{2}$/.test(draft.date) || Number.isNaN(new Date(`${draft.date}T12:00:00`).getTime())) return { ok: false, error: "dateInvalid" };
   if (draft.date > today) return { ok: false, error: "dateFuture" };
+  const notes = clean(draft.notes);
+  if (project) {
+    if (notes.length > CONSUMPTION_NOTES_MAX) return { ok: false, error: "notesTooLong" };
+    return {
+      ok: true,
+      payload: { p_roll_id: roll.id, p_project_id: project.id, p_project_name: project.name, p_grams_used: grams, p_consumed_at: draft.date, p_notes: notes || null },
+      preview: { before, after: round2(before - grams), cost: consumptionCost(roll, grams) }
+    };
+  }
   if (!draft.purpose) return { ok: false, error: "purposeRequired" };
   const description = clean(draft.description);
   if (draft.purpose === "other" && !description) return { ok: false, error: "descriptionRequired" };
   if (description.length > CONSUMPTION_DESCRIPTION_MAX) return { ok: false, error: "descriptionTooLong" };
-  const notes = clean(draft.notes);
   if (notes.length > CONSUMPTION_NOTES_MAX) return { ok: false, error: "notesTooLong" };
   const label = purposeLabel(draft.purpose);
   return {
     ok: true,
     payload: {
       p_roll_id: roll.id,
+      p_project_id: null,
       p_project_name: description ? `${label} · ${description}` : label,
       p_grams_used: grams,
       p_consumed_at: draft.date,
@@ -96,7 +113,8 @@ export function parsePendingConsumption(raw: string | null): PendingConsumption 
     const payload = item?.payload;
     if (typeof item?.id !== "string" || !payload || typeof payload.p_roll_id !== "string" || typeof payload.p_project_name !== "string"
       || typeof payload.p_grams_used !== "number" || typeof payload.p_consumed_at !== "string" || typeof item.before !== "number") return null;
-    return item as PendingConsumption;
+    if (payload.p_project_id != null && typeof payload.p_project_id !== "string") return null;
+    return { ...item, payload: { ...payload, p_project_id: payload.p_project_id ?? null } } as PendingConsumption;
   } catch {
     return null;
   }
@@ -105,6 +123,18 @@ export function parsePendingConsumption(raw: string | null): PendingConsumption 
 export function sameConsumption(a: ConsumptionPayload, b: ConsumptionPayload) {
   const keys = Object.keys(a).sort() as (keyof ConsumptionPayload)[];
   return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
+}
+
+/** The p_values object of record_consumption_v2. */
+export function consumptionValues(payload: ConsumptionPayload) {
+  return {
+    roll_id: payload.p_roll_id,
+    project_id: payload.p_project_id,
+    project_name: payload.p_project_name,
+    grams_used: payload.p_grams_used,
+    consumed_at: payload.p_consumed_at,
+    notes: payload.p_notes
+  };
 }
 
 // Project path ---------------------------------------------------------------

@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useMemo, useState } from "react";
-import { AlertTriangle, FolderKanban, PackageCheck, RotateCcw, Search, UserRound } from "lucide-react";
+import { AlertTriangle, Droplets, FolderKanban, PackageCheck, Printer, RotateCcw, Search, UserRound } from "lucide-react";
 import { ModalFrame } from "@/components/modal-frame";
 import { formatMoney, formatNumber, translate, type AppLanguage, type MessageKey } from "@/lib/i18n";
 import {
@@ -15,9 +15,9 @@ export type ConsumptionOutcome = "saved" | "rejected" | "uncertain";
 type Mode = "individual" | "project";
 
 // CONS-CTX-01 (#103): one "Registrar consumo" modal for a roll. Individual use
-// goes through record_consumption with an explicit operation description; use
-// for a project is chosen by project ID and continues in that project's
-// production form, so it is linked for real and subtracted once.
+// is recorded with an explicit operation description; a project is chosen by
+// ID and either continues in its production form (printed) or is recorded as a
+// consumption linked by ID without a print. Either way it is subtracted once.
 export function ConsumptionModal({
   roll, projects, requirements, pending, isSaving, message, isDemo, lang, today, formatAmount,
   onSave, onRetry, onDiscard, onContinueProject, onClose
@@ -47,6 +47,7 @@ export function ConsumptionModal({
   const [rejected, setRejected] = useState(false);
   const [query, setQuery] = useState("");
   const [projectId, setProjectId] = useState("");
+  const [projectUse, setProjectUse] = useState<"production" | "extra">("production");
   const update = (patch: Partial<ConsumptionDraft>) => { setDraft((current) => ({ ...current, ...patch })); setRejected(false); };
 
   const purposeLabel = (purpose: ConsumptionPurpose) => t(`consume.purpose.${purpose}` as MessageKey);
@@ -75,13 +76,41 @@ export function ConsumptionModal({
   activeProjects.forEach((project) => nameCount.set(project.name.trim().toLowerCase(), (nameCount.get(project.name.trim().toLowerCase()) ?? 0) + 1));
   const chosen = activeProjects.find((project) => project.id === projectId);
   const chosenFit = chosen ? projectFit(roll, chosen.id, requirements) : null;
+  const builtExtra = useMemo(() => chosen ? buildConsumptionPayload(roll, draft, () => "", today, { id: chosen.id, name: chosen.name }) : null, [roll, draft, today, chosen]);
+  const active = mode === "project" ? builtExtra : built;
+  const extraError = builtExtra && !builtExtra.ok && (submitted || builtExtra.error !== "gramsRequired") ? errorText(builtExtra.error) : "";
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setSubmitted(true);
-    if (!built.ok || isSaving || pending) return;
-    setRejected((await onSave(built.payload, built.preview.before)) === "rejected");
+    if (!active || !active.ok || isSaving || pending) return;
+    setRejected((await onSave(active.payload, active.preview.before)) === "rejected");
   }
+
+  const amountFields = (
+    <div className="consumption-fields">
+      <label>{t("consume.grams")}
+        <input inputMode="decimal" value={draft.grams} disabled={isSaving} placeholder="25" aria-invalid={Boolean(active && !active.ok && active.error.startsWith("grams") && (submitted || active.error !== "gramsRequired"))}
+          onChange={(event) => update({ grams: event.target.value })} />
+      </label>
+      <label>{t("consume.date")}
+        <input type="date" max={today} value={draft.date} disabled={isSaving} onChange={(event) => update({ date: event.target.value })} />
+      </label>
+    </div>
+  );
+  const notesField = (
+    <label>{t("consume.notes")}
+      <textarea value={draft.notes} maxLength={CONSUMPTION_NOTES_MAX + 20} rows={2} disabled={isSaving} onChange={(event) => update({ notes: event.target.value })} />
+    </label>
+  );
+  const saveButton = (
+    <div className="roll-balance-actions">
+      <button className="primary-action" type="submit" disabled={isSaving || Boolean(pending)}>
+        <PackageCheck size={18} aria-hidden="true" />
+        {isSaving ? t("consume.saving") : typedGrams > 0 ? t("consume.saveGrams", { grams: grams(typedGrams) }) : t("consume.save")}
+      </button>
+    </div>
+  );
 
   return (
     <ModalFrame title={t("consume.title")} titleId={`${ids}-title`} eyebrow={t("consume.eyebrow")} className="roll-balance-modal consumption-modal"
@@ -132,15 +161,7 @@ export function ConsumptionModal({
 
           {mode === "individual" ? (
             <form className="roll-balance-form" noValidate onSubmit={submit}>
-              <div className="consumption-fields">
-                <label>{t("consume.grams")}
-                  <input inputMode="decimal" value={draft.grams} disabled={isSaving} placeholder="25" aria-invalid={Boolean(visibleError) && built.ok === false && built.error.startsWith("grams")}
-                    onChange={(event) => update({ grams: event.target.value })} />
-                </label>
-                <label>{t("consume.date")}
-                  <input type="date" max={today} value={draft.date} disabled={isSaving} onChange={(event) => update({ date: event.target.value })} />
-                </label>
-              </div>
+              {amountFields}
               <label>{t("consume.purpose")}
                 <select value={draft.purpose} disabled={isSaving} onChange={(event) => update({ purpose: event.target.value as ConsumptionPurpose | "" })}>
                   <option value="">{t("consume.purposeChoose")}</option>
@@ -151,9 +172,7 @@ export function ConsumptionModal({
                 <input value={draft.description} maxLength={CONSUMPTION_DESCRIPTION_MAX + 20} disabled={isSaving} placeholder={t("consume.descriptionExample")}
                   onChange={(event) => update({ description: event.target.value })} />
               </label>
-              <label>{t("consume.notes")}
-                <textarea value={draft.notes} maxLength={CONSUMPTION_NOTES_MAX + 20} rows={2} disabled={isSaving} onChange={(event) => update({ notes: event.target.value })} />
-              </label>
+              {notesField}
               {built.ok && (
                 <dl className="roll-balance-preview consumption-preview">
                   <div><dt>{t("consume.balanceAfter")}</dt><dd>{grams(built.preview.before)} → {grams(built.preview.after)} g</dd></div>
@@ -164,12 +183,7 @@ export function ConsumptionModal({
               <p className="roll-balance-note">{t("consume.noProjectNote")}</p>
               {visibleError && <p className="roll-balance-error" role="alert"><AlertTriangle size={16} aria-hidden="true" /> {visibleError}</p>}
               {rejected && message && <p className="roll-balance-error" role="alert"><AlertTriangle size={16} aria-hidden="true" /> {message}</p>}
-              <div className="roll-balance-actions">
-                <button className="primary-action" type="submit" disabled={isSaving || Boolean(pending)}>
-                  <PackageCheck size={18} aria-hidden="true" />
-                  {isSaving ? t("consume.saving") : typedGrams > 0 ? t("consume.saveGrams", { grams: grams(typedGrams) }) : t("consume.save")}
-                </button>
-              </div>
+              {saveButton}
             </form>
           ) : (
             <div className="roll-balance-form consumption-project">
@@ -202,15 +216,47 @@ export function ConsumptionModal({
                   </div>
                 </>
               ) : <p className="empty-state">{t("consume.noProjects")}</p>}
-              {chosen && chosenFit?.kind === "none" && <p className="roll-balance-error" role="alert"><AlertTriangle size={16} aria-hidden="true" /> {t("consume.fitNoneHelp", { material: roll.material })}</p>}
-              <p className="roll-balance-note">{t("consume.onceNote")}</p>
-              <div className="roll-balance-actions">
-                <button className="primary-action" type="button" disabled={!chosen || !chosenFit || chosenFit.kind === "none" || Boolean(pendingHere)}
-                  onClick={() => { if (chosen && chosenFit && chosenFit.kind !== "none") onContinueProject(chosen.id, chosenFit); }}>
-                  <FolderKanban size={18} aria-hidden="true" />
-                  {chosen ? t("consume.continueProject", { name: chosen.name }) : t("consume.chooseProject")}
-                </button>
-              </div>
+              {chosen && (
+                <fieldset className="roll-balance-modes consumption-uses" disabled={isSaving}>
+                  <legend>{t("consume.useLabel", { name: chosen.name })}</legend>
+                  {(["production", "extra"] as const).map((item) => (
+                    <label key={item} className={projectUse === item ? "active" : ""}>
+                      <input type="radio" name={`${ids}-use`} value={item} checked={projectUse === item} onChange={() => { setProjectUse(item); setRejected(false); }} />
+                      {item === "production" ? <Printer size={17} aria-hidden="true" /> : <Droplets size={17} aria-hidden="true" />}
+                      <span><strong>{t(item === "production" ? "consume.useProduction" : "consume.useExtra")}</strong>
+                        <small>{t(item === "production" ? "consume.useProductionHelp" : "consume.useExtraHelp")}</small></span>
+                    </label>
+                  ))}
+                </fieldset>
+              )}
+              {chosen && projectUse === "extra" ? (
+                <form className="consumption-extra" noValidate onSubmit={submit}>
+                  {amountFields}
+                  {notesField}
+                  {builtExtra?.ok && (
+                    <dl className="roll-balance-preview consumption-preview">
+                      <div><dt>{t("consume.balanceAfter")}</dt><dd>{grams(builtExtra.preview.before)} → {grams(builtExtra.preview.after)} g</dd></div>
+                      <div><dt>{t("consume.cost")}</dt><dd>{money(builtExtra.preview.cost)}</dd></div>
+                    </dl>
+                  )}
+                  <p className="roll-balance-note">{t("consume.extraNote", { name: chosen.name })}</p>
+                  {extraError && <p className="roll-balance-error" role="alert"><AlertTriangle size={16} aria-hidden="true" /> {extraError}</p>}
+                  {rejected && message && <p className="roll-balance-error" role="alert"><AlertTriangle size={16} aria-hidden="true" /> {message}</p>}
+                  {saveButton}
+                </form>
+              ) : (
+                <>
+                  {chosen && chosenFit?.kind === "none" && <p className="roll-balance-error" role="alert"><AlertTriangle size={16} aria-hidden="true" /> {t("consume.fitNoneHelp", { material: roll.material })}</p>}
+                  <p className="roll-balance-note">{t("consume.onceNote")}</p>
+                  <div className="roll-balance-actions">
+                    <button className="primary-action" type="button" disabled={!chosen || !chosenFit || chosenFit.kind === "none" || Boolean(pendingHere)}
+                      onClick={() => { if (chosen && chosenFit && chosenFit.kind !== "none") onContinueProject(chosen.id, chosenFit); }}>
+                      <FolderKanban size={18} aria-hidden="true" />
+                      {chosen ? t("consume.continueProject", { name: chosen.name }) : t("consume.chooseProject")}
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           )}
         </>

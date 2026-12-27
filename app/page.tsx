@@ -69,7 +69,7 @@ import { RollEditModal, type EditableRollValues } from "@/components/roll-edit-m
 import { RollBalanceModal, type BalanceOutcome } from "@/components/roll-balance-modal";
 import { RollMovements } from "@/components/roll-movements";
 import { ConsumptionModal, type ConsumptionOutcome } from "@/components/consumption-modal";
-import { pendingConsumptionKey, parsePendingConsumption, sameConsumption, type ConsumptionPayload, type PendingConsumption, type ProjectFit } from "@/lib/consumption";
+import { consumptionValues, pendingConsumptionKey, parsePendingConsumption, sameConsumption, type ConsumptionPayload, type PendingConsumption, type ProjectFit } from "@/lib/consumption";
 import { isBalanceConflict, pendingBalanceKey, parsePendingBalance, rollShortCode, samePayload, type BalanceMode, type BalancePayload, type PendingBalance } from "@/lib/roll-balance";
 import { buildRollMovements, movementTotals } from "@/lib/roll-movements";
 import { demoLogs, demoRolls } from "@/lib/demo-data";
@@ -2790,8 +2790,9 @@ export default function Home() {
     }
   }
 
-  // CONS-CTX-01 (#103): individual use goes through record_consumption
-  // unchanged. Like #101, the exact payload is stored per account before
+  // CONS-CTX-01 (#103): individual use and project consumption without a print
+  // go through record_consumption_v2 (additive; v1 stays for older clients),
+  // which links the project by ID and compares retries. Like #101, the exact payload is stored per account before
   // sending; while the outcome is uncertain only that payload may be retried,
   // and a definite rejection frees the user to correct it.
   async function saveConsumption(payload: ConsumptionPayload, before: number): Promise<ConsumptionOutcome> {
@@ -2833,7 +2834,7 @@ export default function Home() {
         setPendingConsumption(attempt);
         let response: { data: unknown; error: { code?: string; message?: string } | null; status: number } | null = null;
         try {
-          response = await supabase.rpc("record_consumption", { p_request_id: attempt.id, ...attempt.payload });
+          response = await supabase.rpc("record_consumption_v2", { p_request_id: attempt.id, p_values: consumptionValues(attempt.payload) });
         } catch { response = null; }
         // The account changed while saving: keep the attempt for its owner and
         // show nothing of it to the current account.
@@ -2869,6 +2870,7 @@ export default function Home() {
       const log: ConsumptionLog = {
         id: crypto.randomUUID(),
         roll_id: roll.id,
+        project_id: payload.p_project_id,
         project_name: payload.p_project_name,
         grams_used: payload.p_grams_used,
         consumed_at: payload.p_consumed_at,
