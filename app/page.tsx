@@ -3111,9 +3111,11 @@ export default function Home() {
   function reorderFromRoll(roll: FilamentRoll) {
     // The purchase flow replaces the details view instead of stacking on it.
     setShowRollDetail(false);
-    // Identity and nominal weight only; price is typed for the new purchase.
-    setReorderSeed({ brand: roll.brand, material: roll.material, product_line: roll.product_line || "Genérico",
-      color_name: roll.color_name, color_hex: roll.color_hex, quantity_g: Number(roll.initial_weight_g) || 1000 });
+    // Identity and nominal weight only, exactly as recorded (SIP-01b, #94);
+    // price and presentation are typed for the new purchase.
+    const nominal = Number(roll.initial_weight_g);
+    setReorderSeed({ brand: roll.brand, material: roll.material, product_line: roll.product_line ?? "",
+      color_name: roll.color_name, color_hex: roll.color_hex, ...(nominal > 0 ? { quantity_g: nominal } : {}) });
     setShowPurchaseOrders(true);
   }
 

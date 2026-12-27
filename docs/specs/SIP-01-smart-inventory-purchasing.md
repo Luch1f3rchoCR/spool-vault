@@ -1,6 +1,6 @@
 # SIP-01 — Smart Inventory & Purchasing V1
 
-**Estado:** SIP-01a `VERIFYING` · FIL-01 (catálogo) `DRAFT`
+**Estado:** SIP-01a en `main` (PR #93, aceptación en producción) · SIP-01b tarjeta de características `VERIFYING` · FIL-01 (catálogo) `DRAFT`
 **Tipo:** Feature
 **Ejecutor:** Claude Code (SIP-01a). FIL-01 sin asignar.
 **Origen:** discovery READ-ONLY 2026-12-15 sobre `main` `e866bfc`; alcance SIP-01a aprobado por el fundador el 2026-12-15.
@@ -39,6 +39,7 @@ Registrar una compra con varios filamentos y cantidades, reutilizando filamentos
 - **Intento inmutable (hardening 2026-12-15):** mientras el resultado sea incierto, el intento guardado no se sobrescribe. Solo se reenvía su `request_id` y payload originales. El borrador que lo produjo queda fijado, y cualquier otro borrador («Nueva orden», «Comprar de nuevo») se puede preparar pero no guardar hasta resolverlo.
 - **Rechazo definitivo frente a incierto:** solo un error de validación del servidor (HTTP 4xx con SQLSTATE de validación o restricción, `classifyOrderFailure`) libera el intento y permite corregir y guardar como una operación nueva. La red, timeouts, 5xx, sesión o permisos, respuestas vacías o incompletas, y «ya existe con datos diferentes» (que implica que la orden se guardó) se tratan como inciertos.
 - **«Dejar de seguir en este dispositivo»:** solo olvida el seguimiento local, previa confirmación. No cancela nada en el servidor; si la orden se guardó, aparece al recargar.
+- **Tarjeta de características (SIP-01b, 2026-12-17):** al elegir un filamento conocido o usar «Comprar de nuevo», marca, material, línea, nombre, HEX y peso nominal se muestran en una tarjeta compacta, junto con la referencia de la última compra. El formulario pide solo cantidad, precio por rollo, presentación y ubicación. «Editar características» abre los campos ya precargados y «Cambiar filamento» limpia solo la identidad. La tarjeta se deriva de la identidad de la línea, así que también aparece al editar una línea incluida. Se recupera solo lo registrado: un filamento sin línea comercial queda «Sin línea» (null) y ya no se inventa «Genérico». Precio, costo de spool, presentación, proveedor y ubicación nunca se copian.
 - **Cuenta activa:** el estado «Guardando» y el resultado pertenecen a la cuenta que inició el guardado. Si la cuenta cambia durante la solicitud, la respuesta no se muestra ni se mezcla, y la cuenta original la recupera por `request_id`.
 
 ## Alcance SIP-01a
@@ -83,6 +84,7 @@ Catálogo persistente (FIL-01), familias de color, procedencia del HEX, acabado,
   - Respuesta perdida tras commit → borrador fijado e intento idéntico byte a byte tras cerrar, «Comprar de nuevo», otro borrador y «Conservar».
   - Cambio de cuenta en vuelo por `BroadcastChannel`, sin recargar: B no ve datos, mensajes ni estado «Guardando», y A recupera su orden sin una solicitud nueva.
   - Una mutación que quitaba la guarda `activeUserId` hizo fallar la prueba («A's order never reaches B»).
+- SIP-01b (rama `feat/sip-01b-known-filament-card` desde `43fb96d`): `purchase-order-groups.test.cjs` suma el caso de línea vacía (11 casos). `runMultiUnit` cubre tarjeta, ausencia de campos de identidad, «Editar características», «Cambiar filamento» (conserva cantidad y precio), «Comprar de nuevo» con referencia de última compra, y un rollo sin línea ni compra («Sin línea», «Sin compra registrada»). Sin cambios en SQL ni en el payload.
 - Preview de Vercel: las variables de Supabase existen solo para `production`. `/api/supabase-config` del Preview responde sin URL ni clave, así que corre en modo local/demo y no toca ninguna base.
 
 ## Siguiente incremento · FIL-01 Filament Catalog (`DRAFT`)

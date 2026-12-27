@@ -108,6 +108,20 @@ test('known filaments: recover identity + HEX, latest purchase as reference only
   assert.deepEqual(applied.unit_line_ids, draft.unit_line_ids);
 });
 
+test('a filament recorded without a commercial line keeps it empty and still matches its roll', () => {
+  const roll = { id: 'r1', brand: 'Elegoo', material: 'PETG', product_line: null, color_name: 'Teal', color_hex: '#1a8a8a', initial_weight_g: 1000 };
+  const [known] = buildKnownFilaments([roll], []);
+  assert.equal(known.product_line, '');
+  assert.equal(known.last_purchase, null, 'a roll alone gives no price reference');
+  const applied = applyKnownFilament(group({ total_price: '', product_line: 'PLA Basic', quantity_g: 250 }), known);
+  assert.equal(applied.product_line, '', 'no invented "Genérico" line');
+  assert.equal(applied.quantity_g, 1000, 'nominal weight recovered');
+  assert.equal(applied.total_price, '');
+  assert.equal(knownFilamentKey(applied), known.key, 'the applied line is recognised as the same known filament');
+  // "Comprar de nuevo" seeds the roll as recorded (lowercase HEX, null line): same identity.
+  assert.equal(knownFilamentKey({ ...roll, product_line: '' }), known.key);
+});
+
 test('only server validation errors are definite rejections; everything else keeps the original attempt', () => {
   assert.equal(classifyOrderFailure({ code: 'P0001', message: 'Revisa peso, precio y costo de spool' }, 400), 'rejected');
   assert.equal(classifyOrderFailure({ code: '22023', message: 'Orden no valida' }, 400), 'rejected');
