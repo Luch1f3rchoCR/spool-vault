@@ -70,6 +70,7 @@ El alcance y las condiciones para ampliar el piloto se mantienen en [Clientes y 
 - [x] Guardar pesaje + actualización del saldo del rollo en una sola transacción.
 - [ ] INV-REPL-01 (#102, PR en borrador apilado sobre #101): «Por comprar» agrupado por perfil exacto (knownFilamentKey), total de rollos activos equivalentes, umbral máximo sin sumar, tarjetas «Necesitás reponer» / «Con respaldo», historial del perfil y proyectos vinculados por ID (solo lectura); «Dónde comprar» queda como punto de entrada inactivo hasta #97. Sin cambios de esquema.
 - [ ] INV-REC-01a (#101, PR en borrador): «Actualizar saldo» desde la tarjeta (gramos o balanza) y ficha del filamento en modal, con saldo esperado comparado en servidor (`record_roll_weight_v2`, migración aditiva sin aplicar); 01b (conciliación múltiple) pendiente de propuesta de concurrencia.
+- [ ] CONS-CTX-01 (#103, PR en borrador apilado sobre #101): modal único «Registrar consumo»: uso individual con descripción explícita o proyecto elegido por ID que continúa en su producción (una sola resta). Consumo de un proyecto sin impresión vinculado por ID con `record_consumption_v2` (migración aditiva preparada, sin aplicar).
 - [x] Corregir una compra + actualizar el costo vigente del rollo en una sola transacción idempotente.
 - [x] Impedir desde la base de datos que `filament_rolls.spool_id` y el estado del spool puedan quedar desincronizados.
 - [x] Centralizar en la base de datos el estado derivado del rollo según gramos y umbral bajo.

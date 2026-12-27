@@ -5,10 +5,11 @@
 // is never added on top (that would count the same grams twice). Weighings and
 // manual adjustments are physical measurements, never consumptions.
 
-export type MovementKind = "production" | "consumption" | "adjustment" | "scale";
+/** "project": consumption linked to a project by ID without a print (#103). */
+export type MovementKind = "production" | "project" | "consumption" | "adjustment" | "scale";
 
 type LogInput = {
-  id: string; roll_id: string; project_name: string; grams_used: number; consumed_at: string;
+  id: string; roll_id: string; project_id?: string | null; project_name: string; grams_used: number; consumed_at: string;
   notes: string | null; cost_amount: number | null; currency: string | null;
 };
 type WeighingInput = {
@@ -30,7 +31,7 @@ export type RollMovement = {
   gross: number | null;
   tare: number | null;
   confidence: string | null;
-  /** Project linked by a real production run (by ID), when known. */
+  /** Project linked by ID: through its production run, or by the log itself (#103). */
   projectId: string | null;
   /** Name as recorded at the time (snapshot), never re-derived. */
   projectName: string | null;
@@ -61,12 +62,12 @@ export function buildRollMovements(
     const run = runId ? runsById.get(runId) : undefined;
     items.push({
       id: `log:${log.id}`,
-      kind: runId ? "production" : "consumption",
+      kind: runId ? "production" : log.project_id ? "project" : "consumption",
       rollId: log.roll_id,
       at: log.consumed_at,
       grams: Number(log.grams_used),
       balance: null, gross: null, tare: null, confidence: null,
-      projectId: run?.project_id ?? null,
+      projectId: run?.project_id ?? (runId ? null : log.project_id ?? null),
       projectName: run?.project_name ?? log.project_name ?? null,
       runId,
       notes: runId ? null : log.notes?.trim() || null,
@@ -104,6 +105,8 @@ export function buildRollMovements(
 
 export type MovementTotals = {
   productionGrams: number;
+  /** Linked to a project by ID without a print (#103). */
+  projectGrams: number;
   individualGrams: number;
   measurements: number;
   /** Recorded consumption cost per currency; currencies are never summed together. */
@@ -111,10 +114,11 @@ export type MovementTotals = {
 };
 
 export function movementTotals(movements: readonly RollMovement[]): MovementTotals {
-  const totals: MovementTotals = { productionGrams: 0, individualGrams: 0, measurements: 0, costByCurrency: {} };
+  const totals: MovementTotals = { productionGrams: 0, projectGrams: 0, individualGrams: 0, measurements: 0, costByCurrency: {} };
   for (const item of movements) {
     if (item.balance !== null) { totals.measurements += 1; continue; }
     if (item.kind === "production") totals.productionGrams += item.grams ?? 0;
+    else if (item.kind === "project") totals.projectGrams += item.grams ?? 0;
     else totals.individualGrams += item.grams ?? 0;
     if (item.cost !== null && item.currency) {
       totals.costByCurrency[item.currency] = Math.round(((totals.costByCurrency[item.currency] ?? 0) + item.cost) * 100) / 100;
@@ -122,5 +126,6 @@ export function movementTotals(movements: readonly RollMovement[]): MovementTota
   }
   totals.productionGrams = Math.round(totals.productionGrams * 100) / 100;
   totals.individualGrams = Math.round(totals.individualGrams * 100) / 100;
+  totals.projectGrams = Math.round(totals.projectGrams * 100) / 100;
   return totals;
 }

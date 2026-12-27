@@ -98,7 +98,13 @@ test('movements: production logs count once, adjustments are not consumptions', 
   assert.equal(production.projectId, 'project-1');
   assert.equal(production.projectName, 'SKÅDIS holder');
   assert.equal(production.notes, null);
-  assert.deepEqual(movementTotals(items), {productionGrams:120, individualGrams:15, measurements:1, costByCurrency:{CRC:1350}});
+  assert.deepEqual(movementTotals(items), {productionGrams:120, projectGrams:0, individualGrams:15, measurements:1, costByCurrency:{CRC:1350}});
+  // #103: a log linked by project_id without a print is project consumption, apart from production and individual use.
+  const linked = buildRollMovements(['r1'], [...logs, {id:'l4', roll_id:'r1', project_id:'project-1', project_name:'SKÅDIS holder', grams_used:12.5, consumed_at:'2026-12-22', notes:'Purga', cost_amount:125, currency:'CRC'}], [], [run]);
+  const extra = linked.find(item => item.id === 'log:l4');
+  assert.equal(extra.kind, 'project');
+  assert.equal(extra.projectId, 'project-1');
+  assert.deepEqual(movementTotals(linked), {productionGrams:120, projectGrams:12.5, individualGrams:15, measurements:0, costByCurrency:{CRC:1475}});
   // Both rolls: currencies are kept apart.
   assert.deepEqual(movementTotals(buildRollMovements(['r1','r2'], logs, [], [run])).costByCurrency, {CRC:1350, USD:5});
   // A production note whose run is not loaded stays production, without a guessed project.

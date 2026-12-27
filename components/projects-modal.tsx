@@ -6,6 +6,7 @@ import { createVariantDraft, type ProjectCreateValues } from "@/lib/project-vari
 export type { ProjectCreateValues } from "@/lib/project-variant";
 import { supplyShortages, type Supply } from "@/lib/supplies";
 import { ModalFrame } from "@/components/modal-frame";
+import { withRollHint } from "@/lib/consumption";
 import { ProductionCostBreakdown } from "@/components/production-cost-breakdown";
 import { ProductionHistory } from "@/components/production-history";
 import { PrinterManager, type PrinterValues } from "@/components/printer-manager";
@@ -56,6 +57,12 @@ export type ProductionRunValues = {
 };
 
 type Props = {
+  /**
+   * CONS-CTX-01 (#103): open the production form of this project directly,
+   * with the roll the user came from preferred on its matching recipe line.
+   * The stored recipe is not changed.
+   */
+  initialRun?: { projectId: string; rollId: string; requirementId: string };
   language?: AppLanguage;
   /** INV-REPL-01 (#102): scroll to and focus this project when the modal opens. */
   focusProjectId?: string;
@@ -499,9 +506,10 @@ function ProductionRunForm({
 }
 
 export function ProjectsModal({
+  initialRun,
   supplies,
   projects,
-  requirements,
+  requirements: storedRequirements,
   components,
   runs,
   runFilaments,
@@ -554,6 +562,12 @@ export function ProjectsModal({
     card.focus({ preventScroll: true });
   }, [focusProjectId]);
   const sortedRuns = [...runs].sort((a, b) => b.produced_at.localeCompare(a.produced_at) || b.created_at.localeCompare(a.created_at));
+
+  useEffect(() => {
+    if (initialRun && projects.some((project) => project.id === initialRun.projectId)) setRunProjectId(initialRun.projectId);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // The roll hint applies only inside that project's production form.
+  const requirements = runProjectId && runProjectId === initialRun?.projectId ? withRollHint(storedRequirements, initialRun) : storedRequirements;
 
   const projectsPanel = (
     <ModalFrame lang={language} title={t("projects")} titleId="projects-title" eyebrow={t("nav.production")} closeLabel={t("projects.close")} className="projects-modal"

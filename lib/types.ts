@@ -245,6 +245,8 @@ export type UserProfile = {
 export type ConsumptionLog = {
   id: string;
   roll_id: string;
+  /** Linked by record_consumption_v2 (#103); null for individual use, production lines and older logs. */
+  project_id?: string | null;
   project_name: string;
   grams_used: number;
   consumed_at: string;
