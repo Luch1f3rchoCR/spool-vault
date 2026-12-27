@@ -68,6 +68,8 @@ import {
 import { RollEditModal, type EditableRollValues } from "@/components/roll-edit-modal";
 import { RollBalanceModal, type BalanceOutcome } from "@/components/roll-balance-modal";
 import { RollMovements } from "@/components/roll-movements";
+import { ConsumptionModal, type ConsumptionOutcome } from "@/components/consumption-modal";
+import { consumptionValues, pendingConsumptionKey, parsePendingConsumption, sameConsumption, type ConsumptionPayload, type PendingConsumption, type ProjectFit } from "@/lib/consumption";
 import { isBalanceConflict, pendingBalanceKey, parsePendingBalance, rollShortCode, samePayload, type BalanceMode, type BalancePayload, type PendingBalance } from "@/lib/roll-balance";
 import { buildRollMovements, movementTotals } from "@/lib/roll-movements";
 import { demoLogs, demoRolls } from "@/lib/demo-data";
@@ -857,7 +859,12 @@ export default function Home() {
   const [isSavingProductionRun, setIsSavingProductionRun] = useState(false);
   const [isSavingPrinter, setIsSavingPrinter] = useState(false);
   const [isSavingProfile, setIsSavingProfile] = useState(false);
-  const [isRecordingConsumption, setIsRecordingConsumption] = useState(false);
+  // CONS-CTX-01 (#103): one consumption modal; a pending attempt per account.
+  const [consumeRollId, setConsumeRollId] = useState("");
+  const [pendingConsumption, setPendingConsumption] = useState<PendingConsumption | null>(null);
+  const [savingConsumptionOwner, setSavingConsumptionOwner] = useState<string | null>(null);
+  const savingConsumptionOwnerRef = useRef<string | null>(null);
+  const [consumeRun, setConsumeRun] = useState<{ projectId: string; rollId: string; requirementId: string } | null>(null);
   // Owner of the balance being saved and its pending attempt (per account).
   const [savingBalanceOwner, setSavingBalanceOwner] = useState<string | null>(null);
   const savingBalanceOwnerRef = useRef<string | null>(null);
@@ -874,7 +881,6 @@ export default function Home() {
   const projectRequest = useRef<{ id: string; projectId: string; fingerprint: string; filePath: string | null } | null>(null);
   const productionRunRequest = useRef<{ id: string; projectId: string; fingerprint: string } | null>(null);
   const printerRequests = useRef<Record<string, { id: string; fingerprint: string }>>({});
-  const consumptionRequest = useRef<{ id: string; rollId: string } | null>(null);
   const createSpoolRequestId = useRef<string | null>(null);
   const previousUserId = useRef("");
   const updateSpoolRequests = useRef<Record<string, string>>({});
@@ -1202,14 +1208,27 @@ export default function Home() {
     let balanceAttempt: PendingBalance | null = null;
     try { balanceAttempt = signedInUserId ? parsePendingBalance(window.sessionStorage.getItem(pendingBalanceKey(signedInUserId))) : null; } catch { balanceAttempt = null; }
     setPendingBalance(balanceAttempt);
+    let consumptionAttempt: PendingConsumption | null = null;
+    try { consumptionAttempt = signedInUserId ? parsePendingConsumption(window.sessionStorage.getItem(pendingConsumptionKey(signedInUserId))) : null; } catch { consumptionAttempt = null; }
+    setPendingConsumption(consumptionAttempt);
     // Roll modals belong to the account that opened them (#101). The first
     // sign-in of the page keeps a QR deep link open; any later change closes them.
     if (previousUserId.current && previousUserId.current !== signedInUserId) {
+      setConsumeRollId("");
+      setConsumeRun(null);
       setBalanceRollId("");
       setShowRollDetail(false);
     }
     previousUserId.current = signedInUserId;
   }, [signedInUserId]);
+
+  useEffect(() => {
+    // The usage was committed before its response was lost: its log was loaded
+    // normally, so the pending attempt is resolved (#103).
+    if (!pendingConsumption || !signedInUserId || !logs.some((log) => log.request_id === pendingConsumption.id)) return;
+    try { window.sessionStorage.removeItem(pendingConsumptionKey(signedInUserId)); } catch { /* storage unavailable */ }
+    setPendingConsumption(null);
+  }, [logs, pendingConsumption, signedInUserId]);
 
   useEffect(() => {
     // The adjustment was committed before its response was lost: its weighing
@@ -1310,7 +1329,7 @@ export default function Home() {
   useEffect(() => {
     document.body.style.overflow = hasValueDetails || hasPrintProfile || showAdd || showAddActions || Boolean(balanceRollId) || showRollDetail || showQrScanner || Boolean(scanActionRollId)
       || showSpools || showReport || showPurchaseOrders || showProjects || showSupplies || showProfile || showWorkspaceMenu
-      || Boolean(editingRollId) || Boolean(correctingPurchaseId) || Boolean(missingPurchaseRollId) ? "hidden" : "";
+      || Boolean(editingRollId) || Boolean(correctingPurchaseId) || Boolean(missingPurchaseRollId) || Boolean(consumeRollId) ? "hidden" : "";
     return () => {
       document.body.style.overflow = "";
     };
@@ -1319,6 +1338,7 @@ export default function Home() {
     hasValueDetails,
     correctingPurchaseId,
     editingRollId,
+    consumeRollId,
     missingPurchaseRollId,
     showAdd,
     showAddActions,
@@ -1339,6 +1359,7 @@ export default function Home() {
   // The details and balance modals open only for an exact roll, never a fallback (#101).
   const detailRoll = rolls.find((roll) => roll.id === selectedId);
   const balanceRoll = rolls.find((roll) => roll.id === balanceRollId);
+  const consumeRoll = rolls.find((roll) => roll.id === consumeRollId);
   const pendingBalanceRoll = pendingBalance ? rolls.find((roll) => roll.id === pendingBalance.payload.p_roll_id) : undefined;
   const scanActionRoll = rolls.find((roll) => roll.id === scanActionRollId);
   const editingRoll = rolls.find((roll) => roll.id === editingRollId);
@@ -2769,93 +2790,146 @@ export default function Home() {
     }
   }
 
-  async function recordConsumption(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!selectedRoll || isRecordingConsumption) return;
-    activateLocalMode();
-
-    const formElement = event.currentTarget;
-    const form = new FormData(formElement);
-    const grams = parseNumber(form.get("grams_used"));
-    if (grams <= 0) return;
-    if (grams > Number(selectedRoll.available_weight_g)) {
-      setSyncNote(`Solo hay ${selectedRoll.available_weight_g} g disponibles en este rollo.`);
-      return;
+  // CONS-CTX-01 (#103): individual use and project consumption without a print
+  // go through record_consumption_v2 (additive; v1 stays for older clients),
+  // which links the project by ID and compares retries. Like #101, the exact payload is stored per account before
+  // sending; while the outcome is uncertain only that payload may be retried,
+  // and a definite rejection frees the user to correct it.
+  async function saveConsumption(payload: ConsumptionPayload, before: number): Promise<ConsumptionOutcome> {
+    const owner = signedInUserId || "local";
+    if (savingConsumptionOwnerRef.current === owner || dataMode === "error") return "uncertain";
+    const roll = rolls.find((item) => item.id === payload.p_roll_id);
+    if (!roll) {
+      setSyncNote("No encontramos ese rollo en tu inventario.");
+      return "rejected";
     }
-    const costPerGram = selectedRoll.filament_cost_amount && selectedRoll.initial_weight_g
-      ? Number(selectedRoll.filament_cost_amount) / Number(selectedRoll.initial_weight_g)
-      : null;
-
-    const log: ConsumptionLog = {
-      id: crypto.randomUUID(),
-      roll_id: selectedRoll.id,
-      project_name: String(form.get("project_name") || "Proyecto sin nombre"),
-      grams_used: grams,
-      consumed_at: String(form.get("consumed_at") || todayIso()),
-      notes: String(form.get("notes") || ""),
-      cost_amount: costPerGram === null ? null : grams * costPerGram,
-      currency: costPerGram === null ? null : selectedRoll.currency
-    };
-
-    setIsRecordingConsumption(true);
-
+    activateLocalMode();
+    savingConsumptionOwnerRef.current = owner;
+    setSavingConsumptionOwner(owner);
+    const ownerId = signedInUserId;
+    const savedNote = `${payload.p_grams_used} g descontados de ${roll.color_name} · ${payload.p_project_name}.`;
     try {
       if (usingSupabase && supabase) {
-        if (!consumptionRequest.current || consumptionRequest.current.rollId !== selectedRoll.id) {
-          consumptionRequest.current = { id: crypto.randomUUID(), rollId: selectedRoll.id };
+        if (!ownerId) {
+          setSyncNote("Iniciá sesión de nuevo para registrar el consumo.");
+          return "rejected";
         }
-
-        const { data, error } = await supabase.rpc("record_consumption", {
-          p_request_id: consumptionRequest.current.id,
-          p_roll_id: selectedRoll.id,
-          p_project_name: log.project_name,
-          p_grams_used: log.grams_used,
-          p_consumed_at: log.consumed_at,
-          p_notes: log.notes || null
-        });
-
+        let stored: PendingConsumption | null = null;
+        try { stored = parsePendingConsumption(window.sessionStorage.getItem(pendingConsumptionKey(ownerId))); } catch { stored = null; }
+        if (stored && !sameConsumption(stored.payload, payload)) {
+          setPendingConsumption(stored);
+          setSyncNote("Hay un consumo sin confirmar. Reintentalo con sus datos originales antes de registrar otro.");
+          return "uncertain";
+        }
+        let attempt = stored;
+        if (!attempt) {
+          attempt = { id: crypto.randomUUID(), payload, before, startedAt: new Date().toISOString() };
+          try {
+            window.sessionStorage.setItem(pendingConsumptionKey(ownerId), JSON.stringify(attempt));
+          } catch {
+            setSyncNote("No pudimos preparar un reintento seguro en este navegador. No se registró el consumo.");
+            return "rejected";
+          }
+        }
+        setPendingConsumption(attempt);
+        let response: { data: unknown; error: { code?: string; message?: string } | null; status: number } | null = null;
+        try {
+          response = await supabase.rpc("record_consumption_v2", { p_request_id: attempt.id, p_values: consumptionValues(attempt.payload) });
+        } catch { response = null; }
+        // The account changed while saving: keep the attempt for its owner and
+        // show nothing of it to the current account.
+        if (activeUserId.current !== ownerId) return "uncertain";
+        const { data, error, status } = response ?? { data: null, error: null, status: 0 };
         if (error || !data) {
-          setSyncNote(
-            `No se pudo confirmar el consumo. Podés reintentar sin descontar dos veces: ${error?.message ?? "respuesta vacía"}`
-          );
-          return;
+          if (classifyOrderFailure(error, status) === "rejected") {
+            try { window.sessionStorage.removeItem(pendingConsumptionKey(ownerId)); } catch { /* storage unavailable */ }
+            setPendingConsumption(null);
+            setSyncNote(error?.message ?? "El consumo fue rechazado.");
+            return "rejected";
+          }
+          setSyncNote(`No pudimos confirmar el consumo: ${error?.message ?? "sin respuesta del servidor"}. Reintentalo sin descontar dos veces.`);
+          return "uncertain";
         }
-
         const result = data as ConsumptionMutationResult;
+        if (!result.roll || !result.log) {
+          setSyncNote("La respuesta del consumo llegó incompleta. Reintentalo sin descontar dos veces.");
+          return "uncertain";
+        }
         const savedRoll = normalizeRollData(result.roll);
-        setRolls((current) =>
-          current.map((roll) => (roll.id === savedRoll.id ? savedRoll : roll))
-        );
+        setRolls((current) => current.map((item) => (item.id === savedRoll.id ? savedRoll : item)));
         setLogs((current) => [result.log, ...current.filter((item) => item.id !== result.log.id)]);
-        setSyncNote(
-          result.replayed
-            ? "Este consumo ya estaba registrado; recuperamos su resultado sin descontar de nuevo."
-            : `${grams} g descontados correctamente.`
-        );
-        consumptionRequest.current = null;
-      } else {
-        setRolls((current) =>
-          current.map((roll) => {
-            if (roll.id !== selectedRoll.id) return roll;
-            const nextWeight = Math.max(0, Number(roll.available_weight_g) - grams);
-            return {
-              ...roll,
-              available_weight_g: nextWeight,
-              status: normalizeStatus(nextWeight, roll.low_threshold_g, roll.status)
-            };
-          })
-        );
-        setLogs((current) => [log, ...current]);
-        setSyncNote(`${grams} g descontados del inventario local.`);
+        try { window.sessionStorage.removeItem(pendingConsumptionKey(ownerId)); } catch { /* storage unavailable */ }
+        setPendingConsumption(null);
+        setSyncNote(result.replayed ? "Este consumo ya estaba registrado; recuperamos su resultado sin descontar de nuevo." : savedNote);
+        return "saved";
       }
 
-      formElement.reset();
+      const costPerGram = roll.filament_cost_amount != null && Number(roll.initial_weight_g) > 0
+        ? Number(roll.filament_cost_amount) / Number(roll.initial_weight_g)
+        : null;
+      const log: ConsumptionLog = {
+        id: crypto.randomUUID(),
+        roll_id: roll.id,
+        project_id: payload.p_project_id,
+        project_name: payload.p_project_name,
+        grams_used: payload.p_grams_used,
+        consumed_at: payload.p_consumed_at,
+        notes: payload.p_notes,
+        cost_amount: costPerGram === null ? null : payload.p_grams_used * costPerGram,
+        currency: costPerGram === null ? null : roll.currency,
+        request_id: crypto.randomUUID()
+      };
+      const nextWeight = Math.round((Number(roll.available_weight_g) - payload.p_grams_used) * 100) / 100;
+      setRolls((current) => current.map((item) => item.id === roll.id
+        ? { ...item, available_weight_g: nextWeight, status: normalizeStatus(nextWeight, item.low_threshold_g, item.status) }
+        : item));
+      setLogs((current) => [log, ...current]);
+      setSyncNote(`${savedNote} Guardado en este dispositivo.`);
+      return "saved";
     } catch (error) {
-      const message = error instanceof Error ? error.message : "error inesperado";
-      setSyncNote(`No se pudo confirmar el consumo. Podés reintentar sin descontar dos veces: ${message}`);
+      if (activeUserId.current !== ownerId) return "uncertain";
+      setSyncNote(`No pudimos confirmar el consumo: ${error instanceof Error ? error.message : "error inesperado"}.`);
+      return "uncertain";
     } finally {
-      setIsRecordingConsumption(false);
+      if (savingConsumptionOwnerRef.current === owner) savingConsumptionOwnerRef.current = null;
+      setSavingConsumptionOwner((current) => current === owner ? null : current);
     }
+  }
+
+  async function retryConsumption(): Promise<ConsumptionOutcome> {
+    if (!pendingConsumption) return "rejected";
+    const outcome = await saveConsumption(pendingConsumption.payload, pendingConsumption.before);
+    if (outcome === "saved") setConsumeRollId("");
+    return outcome;
+  }
+
+  function discardConsumption() {
+    // Forgets the local attempt only; nothing is cancelled on the server.
+    if (signedInUserId) {
+      try { window.sessionStorage.removeItem(pendingConsumptionKey(signedInUserId)); } catch { /* storage unavailable */ }
+    }
+    setPendingConsumption(null);
+    setSyncNote("Descartamos el estado local del consumo. No se canceló nada en el servidor: si se guardó, aparecerá al recargar.");
+  }
+
+  function openConsumption(rollId: string) {
+    setSelectedId(rollId);
+    setConsumeRollId(rollId);
+  }
+
+  useEffect(() => {
+    // The roll hint lives only while the projects modal it opened is shown.
+    if (!showProjects) setConsumeRun(null);
+  }, [showProjects]);
+
+  function continueConsumptionProject(projectId: string, fit: Extract<ProjectFit, { requirementId: string }>) {
+    // The usage of a project is a production run: it is the only contract that
+    // stores project_id, and it subtracts the grams once (#103).
+    const rollId = consumeRollId;
+    setConsumeRollId("");
+    setShowRollDetail(false);
+    setConsumeRun({ projectId, rollId, requirementId: fit.requirementId });
+    setShowProjects(true);
   }
 
   // INV-REC-01a (#101): every balance correction (typed net grams or scale) goes
@@ -3356,8 +3430,7 @@ export default function Home() {
     const rollId = scanActionRollId;
     closeScanActions();
     setWorkspaceView("inventory");
-    if (rollId) openRollDetail(rollId, "movements");
-    window.setTimeout(() => document.getElementById("consumption-project-name")?.focus(), 80);
+    if (rollId) openConsumption(rollId);
   }
 
   async function copyScannedRollLink() {
@@ -4059,10 +4132,7 @@ export default function Home() {
             <button className="primary-action" type="button" onClick={() => openBalance(selectedRoll.id)}>
               <Weight size={17} aria-hidden="true" /> {spoolText("rollCard.balance")}
             </button>
-            <button className="secondary-action" type="button" onClick={() => {
-              setRollDetailTab("movements");
-              window.setTimeout(() => document.getElementById("consumption-project-name")?.focus(), 0);
-            }}>
+            <button className="secondary-action" type="button" onClick={() => openConsumption(selectedRoll.id)}>
               <History size={17} aria-hidden="true" /> {spoolText("rollCard.consume")}
             </button>
             <button className="secondary-action" type="button" onClick={() => reorderFromRoll(selectedRoll)}>
@@ -4254,19 +4324,11 @@ export default function Home() {
                     <span>{spoolText("balance.modeScale")}</span>
                   </button>
                 </div>
-                <form className="consume-form" id="consume-selected-roll" onSubmit={recordConsumption}>
-                  <h3>Registrar consumo</h3>
-                  <input id="consumption-project-name" name="project_name" required placeholder="Proyecto: Miniatura Hulk" />
-                  <div className="inline-fields">
-                    <input name="grams_used" required type="number" min="1" placeholder="Gramos" />
-                    <input name="consumed_at" type="date" defaultValue={todayIso()} />
-                  </div>
-                  <input name="notes" placeholder="Notas opcionales" />
-                  <button className="primary-action" type="submit" disabled={isRecordingConsumption}>
-                    <Weight size={18} aria-hidden="true" />
-                    {isRecordingConsumption ? "Registrando consumo…" : "Descontar gramos"}
+                {selectedRoll.status !== "archived" && (
+                  <button className="primary-action" type="button" onClick={() => openConsumption(selectedRoll.id)}>
+                    <History size={18} aria-hidden="true" /> {spoolText("rollCard.consume")}
                   </button>
-                </form>
+                )}
                 <RollMovements movements={selectedMovements} lang={spoolLanguage} />
                 {selectedSpool && (
                   <button
@@ -4315,6 +4377,31 @@ export default function Home() {
             )}
           </div>
         </ModalFrame>
+      )}
+
+      {consumeRoll && (
+        <ConsumptionModal
+          key={`${signedInUserId || "local"}:${consumeRoll.id}`}
+          roll={consumeRoll}
+          projects={projects}
+          requirements={projectRequirements}
+          pending={dataMode === "authenticated" ? pendingConsumption : null}
+          isSaving={savingConsumptionOwner !== null && savingConsumptionOwner === (signedInUserId || "local")}
+          message={syncNote}
+          isDemo={isDemoMode}
+          lang={spoolLanguage}
+          today={new Date().toLocaleDateString("en-CA")}
+          formatAmount={formatMoney}
+          onSave={async (payload, before) => {
+            const outcome = await saveConsumption(payload, before);
+            if (outcome === "saved") setConsumeRollId("");
+            return outcome;
+          }}
+          onRetry={retryConsumption}
+          onDiscard={discardConsumption}
+          onContinueProject={continueConsumptionProject}
+          onClose={() => setConsumeRollId("")}
+        />
       )}
 
       {balanceRoll && (
@@ -4805,6 +4892,7 @@ export default function Home() {
       {showProjects && (
         <ProjectsModal
           key={signedInUserId || "local"}
+          initialRun={consumeRun ?? undefined}
           renderQuotation={supabase && signedInUserId && dataMode === "authenticated" ? (projectId, onBack) => (
             <QuotationModal key={signedInUserId} ownerId={signedInUserId}
               sellerName={userProfile.billing_name || userProfile.display_name || ""}
@@ -4942,10 +5030,7 @@ export default function Home() {
                       aria-label={spoolText("rollCard.balanceLabel", { name: roll.color_name, code })} title={spoolText("rollCard.balance")}>
                       <Weight size={16} aria-hidden="true" /><span>{spoolText("rollCard.balance")}</span>
                     </button>
-                    <button type="button" onClick={() => {
-                      openRollDetail(roll.id, "movements");
-                      window.setTimeout(() => document.getElementById("consumption-project-name")?.focus(), 80);
-                    }}
+                    <button type="button" onClick={() => openConsumption(roll.id)}
                       aria-label={spoolText("rollCard.consumeLabel", { name: roll.color_name, code })} title={spoolText("rollCard.consume")}>
                       <History size={16} aria-hidden="true" /><span>{spoolText("rollCard.consume")}</span>
                     </button>

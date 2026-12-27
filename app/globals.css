@@ -2438,7 +2438,7 @@ textarea:focus {
   display: grid; grid-template-columns: minmax(130px, .8fr) minmax(0, 1.4fr); gap: 10px; padding: 9px 11px;
   border: 1px solid var(--line); border-left: 4px solid var(--line); border-radius: 8px; background: rgba(255, 250, 240, 0.7);
 }
-.roll-movement-production { border-left-color: var(--proper-green); }
+.roll-movement-production, .roll-movement-project { border-left-color: var(--proper-green); }
 .roll-movement-consumption { border-left-color: var(--gold); }
 .roll-movement-adjustment, .roll-movement-scale { border-left-color: #6f7f9a; }
 .roll-movement-main, .roll-movement-detail { display: grid; gap: 2px; min-width: 0; }
@@ -2506,6 +2506,34 @@ textarea:focus {
 .roll-balance-actions {
   position: sticky; bottom: 0; display: grid; grid-template-columns: minmax(0, .6fr) minmax(0, 1.4fr); gap: 8px;
   margin: 0 -14px; padding: 12px 14px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--paper);
+}
+
+/* CONS-CTX-01 (#103): one consumption modal, individual use or a project by ID. */
+.consumption-modal > .roll-balance-modes { margin: 12px 14px 0; }
+.consumption-modal .roll-balance-actions { grid-template-columns: 1fr; }
+.consumption-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.consumption-modal textarea { width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--ink); font: inherit; resize: vertical; }
+.consumption-preview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.consumption-preview .wide { grid-column: 1 / -1; }
+.consumption-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.consumption-project label.consumption-search { position: relative; display: block; }
+.consumption-search svg { position: absolute; top: 50%; left: 11px; transform: translateY(-50%); color: var(--muted); }
+.consumption-search input { padding-left: 34px; }
+.consumption-projects { display: grid; gap: 6px; max-height: 300px; overflow-y: auto; }
+.consumption-project .consumption-projects label {
+  display: grid; grid-template-columns: auto 1fr; align-items: start; gap: 10px; padding: 10px;
+  border: 1px solid var(--line); border-radius: 9px; background: var(--proper-paper); font-weight: 600; cursor: pointer;
+}
+.consumption-project .consumption-projects label.active { border-color: var(--proper-green); box-shadow: 0 0 0 3px rgba(47, 125, 95, 0.13); }
+.consumption-projects input { width: auto; min-height: 0; margin: 3px 0 0; accent-color: var(--proper-green); }
+.consumption-projects span { display: grid; gap: 2px; min-width: 0; }
+.consumption-projects small { color: var(--muted); font-size: .76rem; }
+.consumption-projects .consumption-fit { width: fit-content; padding: 1px 7px; border-radius: 999px; font-weight: 800; }
+.consumption-fit-exact { color: var(--proper-green) !important; background: var(--proper-soft-sage); }
+.consumption-fit-material { color: #6a4000 !important; background: rgba(201, 133, 43, 0.14); }
+.consumption-fit-none { color: var(--danger) !important; background: rgba(184, 55, 42, 0.08); }
+@media (max-width: 420px) {
+  .consumption-fields { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 780px) {

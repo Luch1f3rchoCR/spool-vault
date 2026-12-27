@@ -37,7 +37,8 @@ export function RollMovements({ movements, lang, rollLabel, onOpenProject, limit
     <section className="roll-movements" aria-label={t("movements.title")}>
       <div className="roll-movements-head">
         <h3>{t("movements.title")}</h3>
-        <p>{t("movements.totals", { production: grams(totals.productionGrams), individual: grams(totals.individualGrams), count: totals.measurements })}</p>
+        <p>{t("movements.totals", { production: grams(totals.productionGrams), individual: grams(totals.individualGrams), count: totals.measurements })}
+          {totals.projectGrams > 0 && ` · ${t("movements.totalsProject", { grams: grams(totals.projectGrams) })}`}</p>
       </div>
       <div className="roll-movements-filter" role="group" aria-label={t("movements.filter")}>
         {(["all", "usage", "measurements"] as const).map((value) => (
@@ -58,12 +59,12 @@ export function RollMovements({ movements, lang, rollLabel, onOpenProject, limit
                 {item.balance === null ? (
                   <>
                     <strong>{t("movements.used", { grams: grams(item.grams ?? 0) })}</strong>
-                    {item.kind === "production" && item.projectId && onOpenProject ? (
+                    {(item.kind === "production" || item.kind === "project") && item.projectId && onOpenProject ? (
                       <button type="button" className="roll-movement-link" onClick={() => onOpenProject(item.projectId!)}>
                         {t("movements.project", { name: item.projectName ?? "—" })}
                       </button>
                     ) : item.projectName ? (
-                      <span>{t(item.kind === "production" ? "movements.project" : "movements.recordedAs", { name: item.projectName })}</span>
+                      <span>{t(item.kind === "production" || item.kind === "project" ? "movements.project" : "movements.recordedAs", { name: item.projectName })}</span>
                     ) : null}
                     {item.cost !== null && item.currency && <small>{money(item.cost, item.currency)}</small>}
                   </>
