@@ -10,6 +10,18 @@ El repositorio, URLs, infraestructura o identificadores técnicos aún pueden co
 3. Buscar primero con `rg`; no releer archivos completos cuando una búsqueda dirigida sea suficiente.
 4. Usar una rama corta por bloque estable. No trabajar directamente en `main`.
 
+## Boleta de desarrollo y trazabilidad (obligatoria desde 2026-12-27)
+
+Toda corrección, feature, mejora de UX, refactor, cambio de datos, configuración o documentación que cambie una regla del proyecto debe tener una boleta numerada en GitHub **antes de implementar**. El identificador oficial es `owner/repo#número-de-issue` (el consecutivo nativo del repositorio; no crear un contador paralelo). Un código de iniciativa como INV-REC-01 es opcional y no sustituye el número. Para una urgencia crear una boleta mínima y completar el detalle al resolverla.
+
+- Buscar primero si el caso ya existe; reutilizarlo. Una boleta por resultado verificable, no una por archivo o commit. Una iniciativa amplia puede tener subtareas y vínculos con casos relacionados sin duplicarlos.
+- Registrar tipo, título concreto, origen y fecha, problema/resultado esperado, alcance y límites, prioridad, criterio de aceptación, dependencias y responsable/estado si se conocen. Separar hechos, propuestas, decisiones, pendientes y autorizaciones. No incluir secretos, datos privados ni números inventados.
+- Al iniciar, vincular rama o commit cuando exista, mantener el número en el título o cuerpo del PR y referirlo en commits relevantes (por ejemplo `fix: ajustar saldo (#101)`). En PR con varios casos, enumerar todos y explicar qué cubre cada uno; un PR parcial se referencia con `Refs #N` y el caso queda abierto. Usar `Closes #N` solo si el merge satisface el criterio completo del caso; si requiere verificar despliegue o aceptación posterior, usar `Refs #N` y cerrar manualmente al comprobarlos.
+- El Issue es el registro operativo: actualizar estado, PR(s), SHA/versión, evidencia de pruebas, riesgos, autorizaciones, publicación y siguiente acción según corresponda. Distinguir registrado, autorizado/en curso, PR en revisión, integrado, publicado/verificado y bloqueado; no afirmar trabajo enviado o ejecutado cuando solo está preparado. Cerrar únicamente con el criterio de aceptación cumplido o resolución explícita y documentada; conservar histórico.
+- Revisar al entregar que los cambios del diff estén cubiertos por las boletas indicadas. Si aparece otro cambio material, registrarlo antes de ampliar el alcance y solicitar autorización si corresponde. No convertir este control en un trámite pesado: aprovechar el Issue y el PR; no duplicar reportes, ni reconstruir masivamente casos históricos.
+- Si no hay acceso a GitHub, indicar el bloqueo y preparar la boleta para registrar sin inventar un número. Retomar su trazabilidad al recuperar acceso.
+- Plantillas: `.github/ISSUE_TEMPLATE/development_case.md` y `.github/pull_request_template.md`. Decisiones y roadmap continúan siendo fuentes complementarias, no sustitutos de la boleta.
+
 ## Contratos que no se pueden romper
 
 - El inventario autenticado pertenece al usuario y está protegido con RLS.
