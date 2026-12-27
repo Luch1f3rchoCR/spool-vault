@@ -62,7 +62,9 @@ const runFilaments = [runLine('f1', RUN, ID.black36, 48), runLine('f2', RUN_OTHE
 const logs = [
   { id: 'log-prod', user_id: users.a.id, roll_id: ID.black36, project_name: 'Holder', grams_used: 48, consumed_at: '2026-12-26', notes: `production-run:${RUN}`, cost_amount: 576, currency: 'CRC', request_id: 'rq-l1' },
   { id: 'log-ind', user_id: users.a.id, roll_id: ID.black98, project_name: 'Prueba de tolerancias', grams_used: 14, consumed_at: '2026-12-24', notes: null, cost_amount: 168, currency: 'CRC', request_id: 'rq-l2' },
-  { id: 'log-hex', user_id: users.a.id, roll_id: ID.blackHex, project_name: 'Otro negro', grams_used: 30, consumed_at: '2026-12-25', notes: `production-run:${RUN_OTHER}`, cost_amount: 360, currency: 'CRC', request_id: 'rq-l3' }
+  { id: 'log-hex', user_id: users.a.id, roll_id: ID.blackHex, project_name: 'Otro negro', grams_used: 30, consumed_at: '2026-12-25', notes: `production-run:${RUN_OTHER}`, cost_amount: 360, currency: 'CRC', request_id: 'rq-l3' },
+  // #103 + #102 (#109): consumption without a print, linked by project_id.
+  { id: 'log-extra', user_id: users.a.id, project_id: P1, roll_id: ID.black98, project_name: 'Holder', grams_used: 6, consumed_at: '2026-12-23', notes: 'Purga', cost_amount: 72, currency: 'CRC', request_id: 'rq-l4' }
 ];
 
 const assertNoOverflow = async (page, label) => {
@@ -191,7 +193,8 @@ async function authenticated(browser, width) {
   assert.match(historyText, /Consumo individual[\s\S]*−14 g/);
   assert.match(historyText, new RegExp(CODE(ID.black36)), 'each line names its physical roll');
   assert.doesNotMatch(historyText, /Otro negro|−30 g/, 'a profile with another HEX is out of scope');
-  assert.match(historyText, /Producción 48 g · Consumo individual 14 g/, 'production and individual usage counted once each');
+  assert.match(historyText, /Producción 48 g · Consumo individual 14 g · \d+ mediciones · Proyectos sin impresión 6 g/, 'production, individual and linked project usage counted once each');
+  assert.match(historyText, /Consumo del proyecto[\s\S]*−6 g[\s\S]*Proyecto: Holder/, 'the linked log is the project consumption, not individual use');
   await page.screenshot({ path: path.join(evidence, `restock-history-${width}.png`) });
   await page.keyboard.press('Escape');
   await history.waitFor({ state: 'detached' });
@@ -202,7 +205,7 @@ async function authenticated(browser, width) {
   await linked.waitFor();
   const items = linked.locator('.restock-projects li');
   assert.equal(await items.count(), 1, 'the homonym project with the #101010 recipe is not linked');
-  assert.match(await items.first().innerText(), /Holder[\s\S]*Receta: 12 g por unidad[\s\S]*Producción: 48 g en 1 impresión/);
+  assert.match(await items.first().innerText(), /Holder[\s\S]*Receta: 12 g por unidad[\s\S]*Producción: 48 g en 1 impresión[\s\S]*Sin impresión: 6 g vinculados al proyecto/, 'linked consumption without a print, apart from production');
   await page.screenshot({ path: path.join(evidence, `restock-projects-${width}.png`) });
   await items.first().getByRole('button', { name: 'Abrir proyecto Holder' }).click();
   await linked.waitFor({ state: 'detached' });
