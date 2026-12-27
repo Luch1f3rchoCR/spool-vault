@@ -292,6 +292,15 @@ async function authenticated(browser, width) {
   assert.equal(logs[0].project_name, 'Holder SKÅDIS', 'the stored name is the project snapshot');
   assert.equal(rolls.find(item => item.id === ID.black).available_weight_g, 47.5, '60 − 12,5 g subtracted once');
   assert.match(await card(ID.black).innerText(), /\b48 g/, 'the card shows the new balance (rounded)');
+  // The roll history labels it as the project's consumption, not individual use.
+  await card(ID.black).locator('.roll-card-open').click();
+  const detail = page.getByRole('dialog', { name: 'Black', exact: true });
+  await detail.getByRole('tab', { name: 'Movimientos' }).click();
+  const history = await detail.locator('.roll-movements').innerText();
+  assert.match(history, /Consumo del proyecto[\s\S]*−12,5 g[\s\S]*Proyecto: Holder SKÅDIS/);
+  assert.match(history, /Proyectos sin impresión 12,5 g/);
+  await page.keyboard.press('Escape');
+  await detail.waitFor({ state: 'detached' });
 
   assert.deepEqual(writes, [], 'no other write');
   assert.deepEqual(errors, []);

@@ -2438,7 +2438,7 @@ textarea:focus {
   display: grid; grid-template-columns: minmax(130px, .8fr) minmax(0, 1.4fr); gap: 10px; padding: 9px 11px;
   border: 1px solid var(--line); border-left: 4px solid var(--line); border-radius: 8px; background: rgba(255, 250, 240, 0.7);
 }
-.roll-movement-production { border-left-color: var(--proper-green); }
+.roll-movement-production, .roll-movement-project { border-left-color: var(--proper-green); }
 .roll-movement-consumption { border-left-color: var(--gold); }
 .roll-movement-adjustment, .roll-movement-scale { border-left-color: #6f7f9a; }
 .roll-movement-main, .roll-movement-detail { display: grid; gap: 2px; min-width: 0; }
