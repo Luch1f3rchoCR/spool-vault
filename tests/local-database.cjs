@@ -48,4 +48,8 @@ sql(file("supabase/tests/filament_print_profiles.sql"));
 console.log("PASS print settings, revision history, isolation, rejection and retry checks");
 sql(file("supabase/tests/inventory_value_summary.sql"));
 console.log("PASS joint historical inventory valuation, moving averages, date completion, isolation and retry checks");
+sql(file("supabase/tests/inventory_direct_writes.sql"));
+console.log("PASS INV-WRITE-01a consumption history append-only for API roles; legitimate RPCs, cascades and isolation intact");
+console.log(sql(file("supabase/tests/roll_ledger_guard_proof.sql")).trim());
+console.log("PASS INV-WRITE-01b proof: roll ledger guard refuses direct edits, allows marked server writes, dependency map pinned");
 console.log(sql("select count(*) as remaining_test_users from auth.users;"));
