@@ -54,4 +54,6 @@ sql(file("supabase/tests/roll_weight_expected_balance.sql"));
 console.log("PASS expected-balance weighing: conflict, replay, changed retry, v1 compatibility, archived, isolation and rollback");
 sql(file("supabase/tests/consumption_project_link.sql"));
 console.log("PASS consumption project link: owner FK, v1/v2 idempotency, no double count with production, archive/delete history, export");
+sql(file("supabase/tests/release_rel_int_01.sql"));
+console.log("PASS release candidate joint flow: production across rolls, expected-balance reconciliation, project consumption, grouped availability");
 console.log(sql("select count(*) as remaining_test_users from auth.users;"));
