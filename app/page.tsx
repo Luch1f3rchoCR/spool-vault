@@ -8,6 +8,7 @@ import {
   Camera,
   Check,
   Filter,
+  FolderKanban,
   History,
   LinkIcon,
   LogIn,
@@ -22,6 +23,7 @@ import {
   ShoppingCart,
   SlidersHorizontal,
   Sparkles,
+  Store,
   UserRound,
   Weight,
   X
@@ -66,6 +68,13 @@ import {
   type PurchaseCorrectionValues
 } from "@/components/purchase-correction-modal";
 import { RollEditModal, type EditableRollValues } from "@/components/roll-edit-modal";
+import { RollBalanceModal, type BalanceOutcome } from "@/components/roll-balance-modal";
+import { RollMovements } from "@/components/roll-movements";
+import { ConsumptionModal, type ConsumptionOutcome } from "@/components/consumption-modal";
+import { consumptionValues, pendingConsumptionKey, parsePendingConsumption, sameConsumption, type ConsumptionPayload, type PendingConsumption, type ProjectFit } from "@/lib/consumption";
+import { isBalanceConflict, pendingBalanceKey, parsePendingBalance, rollShortCode, samePayload, type BalanceMode, type BalancePayload, type PendingBalance } from "@/lib/roll-balance";
+import { buildRollMovements, movementTotals } from "@/lib/roll-movements";
+import { groupReplenishment, linkedProjects, profileKey, type ProfileGroup } from "@/lib/replenishment";
 import { demoLogs, demoRolls } from "@/lib/demo-data";
 import {
   getAuthRedirectUrl,
@@ -95,7 +104,6 @@ import type {
   RollStatus,
   Spool,
   SpoolType,
-  TareConfidence,
   UserProfile,
   WeighingEvent,
   Supplier
@@ -249,14 +257,8 @@ function PurchasePriceHistory({ views, currentRollId, onCorrect }: {
   );
 }
 
-type WeightInput = {
-  kind: "scale" | "manual";
-  grossWeight: number | null;
-  tareWeight: number | null;
-  spoolTypeId: string | null;
-  confidence: TareConfidence;
-  source: string;
-};
+type RollDetailTab = "summary" | "identity" | "costs" | "movements" | "labels";
+const ROLL_DETAIL_TABS: readonly RollDetailTab[] = ["summary", "identity", "costs", "movements", "labels"];
 
 const brandOptions = ["Bambu Lab", "Pritonic", "Genérico", "Creality", "Polymaker", "eSUN", "Elegoo"];
 const materialOptions = ["PLA", "PETG", "ABS", "ASA", "TPU", "PA", "PC", "Resina"];
@@ -314,14 +316,6 @@ const inventoryLevelLabels: Record<InventoryLevel, string> = {
   empty: "Agotado",
   archived: "Archivado"
 };
-const inventoryLevelRank: Record<InventoryLevel, number> = {
-  empty: 0,
-  residual: 1,
-  almost_empty: 2,
-  low: 3,
-  available: 4,
-  archived: 5
-};
 const spoolMaterialKeys = {
   "Plástico reutilizable": "spools.plastic",
   Cartón: "spools.cardboard",
@@ -333,11 +327,6 @@ type SpoolNote = {
   code?: string;
   detail?: string;
   fallback?: "spools.emptyResponse" | "spools.unexpectedError";
-};
-const tareConfidenceLabels: Record<TareConfidence, string> = {
-  verified: "Verificada",
-  estimated: "Estimada",
-  unknown: "Desconocida"
 };
 const fallbackSpoolTypes: SpoolType[] = [
   {
@@ -545,12 +534,6 @@ function hasManualOpeningBalance(roll: FilamentRoll, weighingCount: number, cons
     consumptionCount === 0 &&
     Number(roll.initial_weight_g) - Number(roll.available_weight_g) > WEIGHT_DELTA_EPSILON_G
   );
-}
-
-function formatSignedGrams(value: number) {
-  const rounded = Math.round(value * 100) / 100;
-  if (Math.abs(rounded) <= WEIGHT_DELTA_EPSILON_G) return "0 g";
-  return `${rounded > 0 ? "+" : "-"}${Math.abs(rounded).toLocaleString("es-CR")} g`;
 }
 
 async function detectQrPayload(video: HTMLVideoElement, detector: BarcodeDetector | null) {
@@ -808,7 +791,11 @@ export default function Home() {
   const [workspaceView, setWorkspaceView] = useState<"home" | "inventory" | "production">("home");
   const [profileInitialView, setProfileInitialView] = useState<ProfileView>("home");
   const [spoolView, setSpoolView] = useState<"create" | "assign" | "inventory">("inventory");
-  const [showQuickWeigh, setShowQuickWeigh] = useState(false);
+  // INV-REC-01a (#101): contextual balance update and the filament details modal.
+  const [balanceRollId, setBalanceRollId] = useState("");
+  const [balanceMode, setBalanceMode] = useState<BalanceMode>("net");
+  const [showRollDetail, setShowRollDetail] = useState(false);
+  const [rollDetailTab, setRollDetailTab] = useState<RollDetailTab>("summary");
   const [showQrScanner, setShowQrScanner] = useState(false);
   const [scanActionRollId, setScanActionRollId] = useState("");
   const [editingRollId, setEditingRollId] = useState("");
@@ -821,6 +808,10 @@ export default function Home() {
   const [showValueDetails, setShowValueDetails] = useState(false);
   const [showPurchaseOrders, setShowPurchaseOrders] = useState(false);
   const [showProjects, setShowProjects] = useState(false);
+  // INV-REPL-01 (#102): profile-level views opened from «Por comprar».
+  const [restockView, setRestockView] = useState<{ kind: "history" | "projects"; key: string } | null>(null);
+  const [projectFocusId, setProjectFocusId] = useState("");
+  const [showBackedRestock, setShowBackedRestock] = useState(false);
   const [reportRows, setReportRows] = useState<InventoryBalanceRow[]>([]);
   const [isLoadingReport, setIsLoadingReport] = useState(false);
   const [reportError, setReportError] = useState("");
@@ -852,10 +843,6 @@ export default function Home() {
   const [qrScanNote, setQrScanNote] = useState("");
   const [manualQrPayload, setManualQrPayload] = useState("");
   const [pendingQrPayload, setPendingQrPayload] = useState("");
-  const [measuredTotalWeight, setMeasuredTotalWeight] = useState("");
-  const [weighingTare, setWeighingTare] = useState("");
-  const [weighingSpoolTypeId, setWeighingSpoolTypeId] = useState("");
-  const [weighingConfidence, setWeighingConfidence] = useState<TareConfidence>("unknown");
   const [newSpoolTypeId, setNewSpoolTypeId] = useState("");
   const [isLoading, setIsLoading] = useState(true);
   const [dataMode, setDataMode] = useState<DataMode>("demo");
@@ -871,10 +858,17 @@ export default function Home() {
   const [isSavingProductionRun, setIsSavingProductionRun] = useState(false);
   const [isSavingPrinter, setIsSavingPrinter] = useState(false);
   const [isSavingProfile, setIsSavingProfile] = useState(false);
-  const [isRecordingConsumption, setIsRecordingConsumption] = useState(false);
-  const [isSavingWeight, setIsSavingWeight] = useState(false);
+  // CONS-CTX-01 (#103): one consumption modal; a pending attempt per account.
+  const [consumeRollId, setConsumeRollId] = useState("");
+  const [pendingConsumption, setPendingConsumption] = useState<PendingConsumption | null>(null);
+  const [savingConsumptionOwner, setSavingConsumptionOwner] = useState<string | null>(null);
+  const savingConsumptionOwnerRef = useRef<string | null>(null);
+  const [consumeRun, setConsumeRun] = useState<{ projectId: string; rollId: string; requirementId: string } | null>(null);
+  // Owner of the balance being saved and its pending attempt (per account).
+  const [savingBalanceOwner, setSavingBalanceOwner] = useState<string | null>(null);
+  const savingBalanceOwnerRef = useRef<string | null>(null);
+  const [pendingBalance, setPendingBalance] = useState<PendingBalance | null>(null);
   const [isSendingMagicLink, setIsSendingMagicLink] = useState(false);
-  const [isWeighingHighlighted, setIsWeighingHighlighted] = useState(false);
   const [pendingSpoolAction, setPendingSpoolAction] = useState("");
   const addRollRequestId = useRef<string | null>(null);
   const updateRollRequests = useRef<Record<string, string>>({});
@@ -886,11 +880,9 @@ export default function Home() {
   const projectRequest = useRef<{ id: string; projectId: string; fingerprint: string; filePath: string | null } | null>(null);
   const productionRunRequest = useRef<{ id: string; projectId: string; fingerprint: string } | null>(null);
   const printerRequests = useRef<Record<string, { id: string; fingerprint: string }>>({});
-  const consumptionRequest = useRef<{ id: string; rollId: string } | null>(null);
-  const weightRequest = useRef<{ id: string; rollId: string; fingerprint: string } | null>(null);
   const createSpoolRequestId = useRef<string | null>(null);
+  const previousUserId = useRef("");
   const updateSpoolRequests = useRef<Record<string, string>>({});
-  const quickWeighInputRef = useRef<HTMLInputElement | null>(null);
   const qrVideoRef = useRef<HTMLVideoElement | null>(null);
   const qrStreamRef = useRef<MediaStream | null>(null);
   const qrFrameRef = useRef<number | null>(null);
@@ -1007,7 +999,7 @@ export default function Home() {
           setProductionRunComponents(localProductionRunComponents);
           setProductionRunCosts(localProductionRunCosts);
           setUserProfile(normalizeUserProfile(localProfile));
-          setSelectedId(localRolls[0]?.id ?? "");
+          setSelectedId((current) => localRolls.some((roll) => roll.id === current) ? current : localRolls[0]?.id ?? "");
           setDataMode(hasLocalInventory ? "local" : "demo");
           setSyncNote(
             hasLocalInventory
@@ -1106,7 +1098,8 @@ export default function Home() {
           setProductionRunComponents((productionRunComponentData ?? []) as ProductionRunComponent[]);
           setProductionRunCosts(((productionRunCostData ?? []) as ProductionRunCost[]).map(normalizeProductionRunCost));
           setUserProfile(normalizeUserProfile(profileData as UserProfile | null, user.id, user.email ?? ""));
-          setSelectedId(loadedRolls[0]?.id ?? "");
+          // Keep a deep-linked or chosen roll when it exists in the loaded data (#101).
+          setSelectedId((current) => loadedRolls.some((roll) => roll.id === current) ? current : loadedRolls[0]?.id ?? "");
           setDataMode("authenticated");
           setSyncNote("Conectado a Supabase · inventario real");
           setIsLoading(false);
@@ -1178,7 +1171,7 @@ export default function Home() {
       setProductionRunComponents(localProductionRunComponents);
       setProductionRunCosts(localProductionRunCosts);
       setUserProfile(normalizeUserProfile(localProfile));
-      setSelectedId(localRolls[0]?.id ?? "");
+      setSelectedId((current) => localRolls.some((roll) => roll.id === current) ? current : localRolls[0]?.id ?? "");
       setDataMode(hasLocalInventory ? "local" : "demo");
       setSyncNote(
         hasLocalInventory
@@ -1211,7 +1204,39 @@ export default function Home() {
     // another account's request ID or show its draft.
     activeUserId.current = signedInUserId;
     setPendingPurchaseOrder(readPendingPurchaseOrder(signedInUserId));
+    let balanceAttempt: PendingBalance | null = null;
+    try { balanceAttempt = signedInUserId ? parsePendingBalance(window.sessionStorage.getItem(pendingBalanceKey(signedInUserId))) : null; } catch { balanceAttempt = null; }
+    setPendingBalance(balanceAttempt);
+    let consumptionAttempt: PendingConsumption | null = null;
+    try { consumptionAttempt = signedInUserId ? parsePendingConsumption(window.sessionStorage.getItem(pendingConsumptionKey(signedInUserId))) : null; } catch { consumptionAttempt = null; }
+    setPendingConsumption(consumptionAttempt);
+    // Roll modals belong to the account that opened them (#101). The first
+    // sign-in of the page keeps a QR deep link open; any later change closes them.
+    if (previousUserId.current && previousUserId.current !== signedInUserId) {
+      setConsumeRollId("");
+      setConsumeRun(null);
+      setBalanceRollId("");
+      setShowRollDetail(false);
+      setRestockView(null);
+    }
+    previousUserId.current = signedInUserId;
   }, [signedInUserId]);
+
+  useEffect(() => {
+    // The usage was committed before its response was lost: its log was loaded
+    // normally, so the pending attempt is resolved (#103).
+    if (!pendingConsumption || !signedInUserId || !logs.some((log) => log.request_id === pendingConsumption.id)) return;
+    try { window.sessionStorage.removeItem(pendingConsumptionKey(signedInUserId)); } catch { /* storage unavailable */ }
+    setPendingConsumption(null);
+  }, [logs, pendingConsumption, signedInUserId]);
+
+  useEffect(() => {
+    // The adjustment was committed before its response was lost: its weighing
+    // event was loaded normally, so the pending attempt is resolved (#101).
+    if (!pendingBalance || !signedInUserId || !weighingEvents.some((event) => event.request_id === pendingBalance.id)) return;
+    try { window.sessionStorage.removeItem(pendingBalanceKey(signedInUserId)); } catch { /* storage unavailable */ }
+    setPendingBalance(null);
+  }, [pendingBalance, signedInUserId, weighingEvents]);
 
   useEffect(() => {
     // The order already exists (e.g. committed before the response was lost):
@@ -1302,9 +1327,9 @@ export default function Home() {
   const hasValueDetails = showValueDetails && dataMode === "authenticated";
 
   useEffect(() => {
-    document.body.style.overflow = hasValueDetails || hasPrintProfile || showAdd || showAddActions || showQuickWeigh || showQrScanner || Boolean(scanActionRollId)
+    document.body.style.overflow = hasValueDetails || hasPrintProfile || showAdd || showAddActions || Boolean(balanceRollId) || showRollDetail || Boolean(restockView) || showQrScanner || Boolean(scanActionRollId)
       || showSpools || showReport || showPurchaseOrders || showProjects || showSupplies || showProfile || showWorkspaceMenu
-      || Boolean(editingRollId) || Boolean(correctingPurchaseId) || Boolean(missingPurchaseRollId) ? "hidden" : "";
+      || Boolean(editingRollId) || Boolean(correctingPurchaseId) || Boolean(missingPurchaseRollId) || Boolean(consumeRollId) ? "hidden" : "";
     return () => {
       document.body.style.overflow = "";
     };
@@ -1313,6 +1338,7 @@ export default function Home() {
     hasValueDetails,
     correctingPurchaseId,
     editingRollId,
+    consumeRollId,
     missingPurchaseRollId,
     showAdd,
     showAddActions,
@@ -1322,13 +1348,20 @@ export default function Home() {
     showProjects,
     showSupplies,
     showQrScanner,
-    showQuickWeigh,
+    balanceRollId,
+    showRollDetail,
+    restockView,
     showReport,
     showSpools,
     scanActionRollId
   ]);
 
   const selectedRoll = rolls.find((roll) => roll.id === selectedId) ?? rolls[0];
+  // The details and balance modals open only for an exact roll, never a fallback (#101).
+  const detailRoll = rolls.find((roll) => roll.id === selectedId);
+  const balanceRoll = rolls.find((roll) => roll.id === balanceRollId);
+  const consumeRoll = rolls.find((roll) => roll.id === consumeRollId);
+  const pendingBalanceRoll = pendingBalance ? rolls.find((roll) => roll.id === pendingBalance.payload.p_roll_id) : undefined;
   const scanActionRoll = rolls.find((roll) => roll.id === scanActionRollId);
   const editingRoll = rolls.find((roll) => roll.id === editingRollId);
   const purchaseViews = useMemo<PurchaseView[]>(() => purchases.map((purchase) => {
@@ -1393,31 +1426,26 @@ export default function Home() {
       ))
       .map((roll) => roll.id)
   ), [consumptionCountByRoll, rolls, weighingCountByRoll]);
-  const selectedRollWeighings = useMemo(
-    () => weighingEvents.filter((event) => event.roll_id === selectedRoll?.id),
-    [selectedRoll?.id, weighingEvents]
+  // One history for the selected roll: production and individual usage from
+  // consumption_logs, physical measurements from weighing_events (#101).
+  const selectedMovements = useMemo(
+    () => selectedRoll ? buildRollMovements([selectedRoll.id], logs, weighingEvents, productionRuns) : [],
+    [logs, productionRuns, selectedRoll, weighingEvents]
   );
-  const recentWeighings = selectedRollWeighings.slice(0, 3);
-  const selectedRollWeighingCount = selectedRoll ? weighingCountByRoll.get(selectedRoll.id) ?? 0 : 0;
   const selectedHasManualOpeningBalance = selectedRoll ? manualOpeningBalanceRollIds.has(selectedRoll.id) : false;
   const selectedInventoryLevel = selectedRoll ? inventoryLevelForRoll(selectedRoll) : null;
-  const latestWeighingVariation = selectedRollWeighings.length >= 2
-    ? Math.round((Number(selectedRollWeighings[0].available_weight_g) - Number(selectedRollWeighings[1].available_weight_g)) * 100) / 100
-    : null;
 
-  useEffect(() => {
-    if (!selectedRoll) return;
-    const preferredType = spoolTypes.find((type) => type.id === selectedSpool?.spool_type_id)
-      ?? (selectedRoll.brand === "Bambu Lab"
-        ? spoolTypes.find((type) => type.manufacturer === "Bambu Lab")
-        : undefined);
-
-    setWeighingSpoolTypeId(preferredType?.id ?? "");
-    setWeighingTare(preferredType ? String(preferredType.total_tare_g) : selectedSpool?.tare_weight_g ? String(selectedSpool.tare_weight_g) : "");
-    setWeighingConfidence(preferredType?.tare_confidence ?? "unknown");
-    setMeasuredTotalWeight("");
-    weightRequest.current = null;
-  }, [selectedRoll?.id, selectedRoll?.brand, selectedSpool?.spool_type_id, selectedSpool?.tare_weight_g, spoolTypes]);
+  // Default tare for the scale: the roll's spool type, else the Bambu reference
+  // for Bambu rolls, else the tare stored on its spool. Only active types exist here.
+  function balanceDefaults(roll: FilamentRoll) {
+    const spool = spools.find((item) => item.id === roll.spool_id);
+    const type = spoolTypes.find((item) => item.id === spool?.spool_type_id)
+      ?? (roll.brand === "Bambu Lab" ? spoolTypes.find((item) => item.manufacturer === "Bambu Lab") : undefined);
+    return {
+      spoolTypeId: type?.id ?? "",
+      tare: type ? String(type.total_tare_g) : spool?.tare_weight_g ? String(spool.tare_weight_g) : ""
+    };
+  }
 
   useEffect(() => {
     if (!selectedRoll) return;
@@ -1431,11 +1459,6 @@ export default function Home() {
       }
     }).then(setQrDataUrl);
   }, [selectedRoll]);
-
-  useEffect(() => {
-    if (!showQuickWeigh) return;
-    window.setTimeout(() => quickWeighInputRef.current?.focus(), 120);
-  }, [showQuickWeigh, selectedRoll?.id]);
 
   useEffect(() => {
     if (!showQrScanner) return;
@@ -1505,19 +1528,23 @@ export default function Home() {
     };
   }, [showQrScanner, rolls]);
 
+  // INV-REPL-01 (#102): one entry per exact profile, decided on its total.
+  const restockGroups = useMemo(() => groupReplenishment(rolls, shouldReorderRoll), [rolls]);
+  const restockNeeded = restockGroups.filter((group) => group.need !== "backed");
+  const restockBacked = restockGroups.filter((group) => group.need === "backed");
+
   const dashboard = useMemo(() => {
     const totalWeight = rolls.reduce((sum, roll) => sum + Number(roll.available_weight_g), 0);
-    const lowRolls = rolls.filter(shouldReorderRoll);
     const materials = new Set(rolls.map((roll) => roll.material));
 
     return {
       rollCount: rolls.length,
       totalWeight,
-      lowCount: lowRolls.length,
+      restockCount: restockNeeded.length,
       materialCount: materials.size,
       manualOpeningBalanceCount: manualOpeningBalanceRollIds.size
     };
-  }, [manualOpeningBalanceRollIds.size, rolls]);
+  }, [manualOpeningBalanceRollIds.size, restockNeeded.length, rolls]);
 
   const filteredRolls = useMemo(() => {
     const cleanQuery = query.trim().toLowerCase();
@@ -1544,15 +1571,19 @@ export default function Home() {
     });
   }, [brandFilter, lowOnly, materialFilter, query, rolls]);
 
-  const shoppingList = useMemo(
-    () =>
-      rolls
-        .filter(shouldReorderRoll)
-        .sort((a, b) => {
-          const levelDelta = inventoryLevelRank[inventoryLevelForRoll(a)] - inventoryLevelRank[inventoryLevelForRoll(b)];
-          return levelDelta || a.available_weight_g - b.available_weight_g;
-        }),
-    [rolls]
+  const restockViewRolls = useMemo(
+    () => restockView ? rolls.filter((roll) => profileKey(roll) === restockView.key) : [],
+    [restockView, rolls]
+  );
+  const restockViewMovements = useMemo(
+    () => restockView?.kind === "history" ? buildRollMovements(restockViewRolls.map((roll) => roll.id), logs, weighingEvents, productionRuns) : [],
+    [logs, productionRuns, restockView, restockViewRolls, weighingEvents]
+  );
+  const restockViewProjects = useMemo(
+    () => restockView?.kind === "projects"
+      ? linkedProjects(restockView.key, restockViewRolls.map((roll) => roll.id), projects, projectRequirements, productionRuns, productionRunFilaments, logs)
+      : [],
+    [productionRunFilaments, productionRuns, projectRequirements, projects, restockView, restockViewRolls]
   );
   const emptySpools = spools.filter((spool) => spool.status === "empty");
   const unassignedRolls = rolls.filter(
@@ -2544,6 +2575,7 @@ export default function Home() {
     if (isSavingProductionRun) return false;
     activateLocalMode();
     const fingerprint = JSON.stringify(values);
+    const ownerId = signedInUserId;
     setIsSavingProductionRun(true);
 
     try {
@@ -2557,6 +2589,10 @@ export default function Home() {
         const { data, error } = await supabase.rpc("complete_production_run_v4", {
           p_request_id: request.id, p_values: values
         });
+        // PROD-SAFE-01: a response that arrives after an account switch belongs to the
+        // account that sent it; never merge it into another account's inventory.
+        // The request ID stays in memory, so the same account can retry without duplicates.
+        if (activeUserId.current !== ownerId) return false;
 
         if (error || !data) {
           setSyncNote(`No se pudo cerrar la corrida. Podés reintentar sin duplicar consumos: ${error?.message ?? "respuesta vacía"}`);
@@ -2736,7 +2772,7 @@ export default function Home() {
       setSyncNote(`Producción de ${project.name} guardada localmente y descontada del inventario.`);
       return true;
     } catch (error) {
-      setSyncNote(`No se pudo cerrar la corrida: ${error instanceof Error ? error.message : "error inesperado"}`);
+      if (activeUserId.current === ownerId) setSyncNote(`No se pudo cerrar la corrida: ${error instanceof Error ? error.message : "error inesperado"}`);
       return false;
     } finally {
       setIsSavingProductionRun(false);
@@ -2768,246 +2804,336 @@ export default function Home() {
     }
   }
 
-  async function recordConsumption(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!selectedRoll || isRecordingConsumption) return;
-    activateLocalMode();
-
-    const formElement = event.currentTarget;
-    const form = new FormData(formElement);
-    const grams = parseNumber(form.get("grams_used"));
-    if (grams <= 0) return;
-    if (grams > Number(selectedRoll.available_weight_g)) {
-      setSyncNote(`Solo hay ${selectedRoll.available_weight_g} g disponibles en este rollo.`);
-      return;
+  // CONS-CTX-01 (#103): individual use and project consumption without a print
+  // go through record_consumption_v2 (additive; v1 stays for older clients),
+  // which links the project by ID and compares retries. Like #101, the exact payload is stored per account before
+  // sending; while the outcome is uncertain only that payload may be retried,
+  // and a definite rejection frees the user to correct it.
+  async function saveConsumption(payload: ConsumptionPayload, before: number): Promise<ConsumptionOutcome> {
+    const owner = signedInUserId || "local";
+    if (savingConsumptionOwnerRef.current === owner || dataMode === "error") return "uncertain";
+    const roll = rolls.find((item) => item.id === payload.p_roll_id);
+    if (!roll) {
+      setSyncNote("No encontramos ese rollo en tu inventario.");
+      return "rejected";
     }
-    const costPerGram = selectedRoll.filament_cost_amount && selectedRoll.initial_weight_g
-      ? Number(selectedRoll.filament_cost_amount) / Number(selectedRoll.initial_weight_g)
-      : null;
-
-    const log: ConsumptionLog = {
-      id: crypto.randomUUID(),
-      roll_id: selectedRoll.id,
-      project_name: String(form.get("project_name") || "Proyecto sin nombre"),
-      grams_used: grams,
-      consumed_at: String(form.get("consumed_at") || todayIso()),
-      notes: String(form.get("notes") || ""),
-      cost_amount: costPerGram === null ? null : grams * costPerGram,
-      currency: costPerGram === null ? null : selectedRoll.currency
-    };
-
-    setIsRecordingConsumption(true);
-
+    activateLocalMode();
+    savingConsumptionOwnerRef.current = owner;
+    setSavingConsumptionOwner(owner);
+    const ownerId = signedInUserId;
+    const savedNote = `${payload.p_grams_used} g descontados de ${roll.color_name} · ${payload.p_project_name}.`;
     try {
       if (usingSupabase && supabase) {
-        if (!consumptionRequest.current || consumptionRequest.current.rollId !== selectedRoll.id) {
-          consumptionRequest.current = { id: crypto.randomUUID(), rollId: selectedRoll.id };
+        if (!ownerId) {
+          setSyncNote("Iniciá sesión de nuevo para registrar el consumo.");
+          return "rejected";
         }
-
-        const { data, error } = await supabase.rpc("record_consumption", {
-          p_request_id: consumptionRequest.current.id,
-          p_roll_id: selectedRoll.id,
-          p_project_name: log.project_name,
-          p_grams_used: log.grams_used,
-          p_consumed_at: log.consumed_at,
-          p_notes: log.notes || null
-        });
-
+        let stored: PendingConsumption | null = null;
+        try { stored = parsePendingConsumption(window.sessionStorage.getItem(pendingConsumptionKey(ownerId))); } catch { stored = null; }
+        if (stored && !sameConsumption(stored.payload, payload)) {
+          setPendingConsumption(stored);
+          setSyncNote("Hay un consumo sin confirmar. Reintentalo con sus datos originales antes de registrar otro.");
+          return "uncertain";
+        }
+        let attempt = stored;
+        if (!attempt) {
+          attempt = { id: crypto.randomUUID(), payload, before, startedAt: new Date().toISOString() };
+          try {
+            window.sessionStorage.setItem(pendingConsumptionKey(ownerId), JSON.stringify(attempt));
+          } catch {
+            setSyncNote("No pudimos preparar un reintento seguro en este navegador. No se registró el consumo.");
+            return "rejected";
+          }
+        }
+        setPendingConsumption(attempt);
+        let response: { data: unknown; error: { code?: string; message?: string } | null; status: number } | null = null;
+        try {
+          response = await supabase.rpc("record_consumption_v2", { p_request_id: attempt.id, p_values: consumptionValues(attempt.payload) });
+        } catch { response = null; }
+        // The account changed while saving: keep the attempt for its owner and
+        // show nothing of it to the current account.
+        if (activeUserId.current !== ownerId) return "uncertain";
+        const { data, error, status } = response ?? { data: null, error: null, status: 0 };
         if (error || !data) {
-          setSyncNote(
-            `No se pudo confirmar el consumo. Podés reintentar sin descontar dos veces: ${error?.message ?? "respuesta vacía"}`
-          );
-          return;
+          if (classifyOrderFailure(error, status) === "rejected") {
+            try { window.sessionStorage.removeItem(pendingConsumptionKey(ownerId)); } catch { /* storage unavailable */ }
+            setPendingConsumption(null);
+            setSyncNote(error?.message ?? "El consumo fue rechazado.");
+            return "rejected";
+          }
+          setSyncNote(`No pudimos confirmar el consumo: ${error?.message ?? "sin respuesta del servidor"}. Reintentalo sin descontar dos veces.`);
+          return "uncertain";
         }
-
         const result = data as ConsumptionMutationResult;
+        if (!result.roll || !result.log) {
+          setSyncNote("La respuesta del consumo llegó incompleta. Reintentalo sin descontar dos veces.");
+          return "uncertain";
+        }
         const savedRoll = normalizeRollData(result.roll);
-        setRolls((current) =>
-          current.map((roll) => (roll.id === savedRoll.id ? savedRoll : roll))
-        );
+        setRolls((current) => current.map((item) => (item.id === savedRoll.id ? savedRoll : item)));
         setLogs((current) => [result.log, ...current.filter((item) => item.id !== result.log.id)]);
-        setSyncNote(
-          result.replayed
-            ? "Este consumo ya estaba registrado; recuperamos su resultado sin descontar de nuevo."
-            : `${grams} g descontados correctamente.`
-        );
-        consumptionRequest.current = null;
-      } else {
-        setRolls((current) =>
-          current.map((roll) => {
-            if (roll.id !== selectedRoll.id) return roll;
-            const nextWeight = Math.max(0, Number(roll.available_weight_g) - grams);
-            return {
-              ...roll,
-              available_weight_g: nextWeight,
-              status: normalizeStatus(nextWeight, roll.low_threshold_g, roll.status)
-            };
-          })
-        );
-        setLogs((current) => [log, ...current]);
-        setSyncNote(`${grams} g descontados del inventario local.`);
+        try { window.sessionStorage.removeItem(pendingConsumptionKey(ownerId)); } catch { /* storage unavailable */ }
+        setPendingConsumption(null);
+        setSyncNote(result.replayed ? "Este consumo ya estaba registrado; recuperamos su resultado sin descontar de nuevo." : savedNote);
+        return "saved";
       }
 
-      formElement.reset();
+      const costPerGram = roll.filament_cost_amount != null && Number(roll.initial_weight_g) > 0
+        ? Number(roll.filament_cost_amount) / Number(roll.initial_weight_g)
+        : null;
+      const log: ConsumptionLog = {
+        id: crypto.randomUUID(),
+        roll_id: roll.id,
+        project_id: payload.p_project_id,
+        project_name: payload.p_project_name,
+        grams_used: payload.p_grams_used,
+        consumed_at: payload.p_consumed_at,
+        notes: payload.p_notes,
+        cost_amount: costPerGram === null ? null : payload.p_grams_used * costPerGram,
+        currency: costPerGram === null ? null : roll.currency,
+        request_id: crypto.randomUUID()
+      };
+      const nextWeight = Math.round((Number(roll.available_weight_g) - payload.p_grams_used) * 100) / 100;
+      setRolls((current) => current.map((item) => item.id === roll.id
+        ? { ...item, available_weight_g: nextWeight, status: normalizeStatus(nextWeight, item.low_threshold_g, item.status) }
+        : item));
+      setLogs((current) => [log, ...current]);
+      setSyncNote(`${savedNote} Guardado en este dispositivo.`);
+      return "saved";
     } catch (error) {
-      const message = error instanceof Error ? error.message : "error inesperado";
-      setSyncNote(`No se pudo confirmar el consumo. Podés reintentar sin descontar dos veces: ${message}`);
+      if (activeUserId.current !== ownerId) return "uncertain";
+      setSyncNote(`No pudimos confirmar el consumo: ${error instanceof Error ? error.message : "error inesperado"}.`);
+      return "uncertain";
     } finally {
-      setIsRecordingConsumption(false);
+      if (savingConsumptionOwnerRef.current === owner) savingConsumptionOwnerRef.current = null;
+      setSavingConsumptionOwner((current) => current === owner ? null : current);
     }
   }
 
-  async function saveAvailableWeight(availableWeight: number, successNote: string, input: WeightInput) {
-    if (!selectedRoll || isSavingWeight) return false;
+  async function retryConsumption(): Promise<ConsumptionOutcome> {
+    if (!pendingConsumption) return "rejected";
+    const outcome = await saveConsumption(pendingConsumption.payload, pendingConsumption.before);
+    if (outcome === "saved") setConsumeRollId("");
+    return outcome;
+  }
+
+  function discardConsumption() {
+    // Forgets the local attempt only; nothing is cancelled on the server.
+    if (signedInUserId) {
+      try { window.sessionStorage.removeItem(pendingConsumptionKey(signedInUserId)); } catch { /* storage unavailable */ }
+    }
+    setPendingConsumption(null);
+    setSyncNote("Descartamos el estado local del consumo. No se canceló nada en el servidor: si se guardó, aparecerá al recargar.");
+  }
+
+  function openConsumption(rollId: string) {
+    setSelectedId(rollId);
+    setConsumeRollId(rollId);
+  }
+
+  useEffect(() => {
+    // The roll hint lives only while the projects modal it opened is shown.
+    if (!showProjects) setConsumeRun(null);
+  }, [showProjects]);
+
+  function continueConsumptionProject(projectId: string, fit: Extract<ProjectFit, { requirementId: string }>) {
+    // The usage of a project is a production run: it is the only contract that
+    // stores project_id, and it subtracts the grams once (#103).
+    const rollId = consumeRollId;
+    setConsumeRollId("");
+    setShowRollDetail(false);
+    setConsumeRun({ projectId, rollId, requirementId: fit.requirementId });
+    setShowProjects(true);
+  }
+
+  // INV-REC-01a (#101): every balance correction (typed net grams or scale) goes
+  // through record_roll_weight_v2 (additive; v1 stays for older clients). The exact payload is stored per account
+  // before sending; while its outcome is uncertain only that payload may be
+  // retried, and a definite validation rejection frees the user to correct it.
+  async function saveRollBalance(payload: BalancePayload, before: number): Promise<BalanceOutcome> {
+    const owner = signedInUserId || "local";
+    if (savingBalanceOwnerRef.current === owner || dataMode === "error") return "uncertain";
+    const roll = rolls.find((item) => item.id === payload.p_roll_id);
+    if (!roll) {
+      setSyncNote("No encontramos ese rollo en tu inventario.");
+      return "rejected";
+    }
     activateLocalMode();
-
-    const currentStatus = availableWeight < Number(selectedRoll.initial_weight_g) && selectedRoll.status === "new"
-      ? "open"
-      : selectedRoll.status;
-    const status = normalizeStatus(availableWeight, selectedRoll.low_threshold_g, currentStatus);
-
-    setIsSavingWeight(true);
-
+    savingBalanceOwnerRef.current = owner;
+    setSavingBalanceOwner(owner);
+    const ownerId = signedInUserId;
+    const delta = Math.round((payload.p_available_weight_g - before) * 100) / 100;
+    const savedNote = `Saldo de ${roll.color_name} actualizado: ${before} → ${payload.p_available_weight_g} g (${delta > 0 ? "+" : ""}${delta} g). Es un ajuste físico, no un consumo.`;
     try {
       if (usingSupabase && supabase) {
-        const fingerprint = JSON.stringify({ availableWeight, ...input });
-        if (
-          !weightRequest.current
-          || weightRequest.current.rollId !== selectedRoll.id
-          || weightRequest.current.fingerprint !== fingerprint
-        ) {
-          weightRequest.current = {
-            id: crypto.randomUUID(),
-            rollId: selectedRoll.id,
-            fingerprint
-          };
+        if (!ownerId) {
+          setSyncNote("Iniciá sesión de nuevo para guardar el saldo.");
+          return "rejected";
         }
-
-        const { data, error } = await supabase.rpc("record_roll_weight", {
-          p_request_id: weightRequest.current.id,
-          p_roll_id: selectedRoll.id,
-          p_measurement_kind: input.kind,
-          p_gross_weight_g: input.grossWeight,
-          p_tare_weight_g: input.tareWeight,
-          p_available_weight_g: availableWeight,
-          p_spool_type_id: input.spoolTypeId,
-          p_tare_confidence: input.confidence,
-          p_weight_source: input.source,
-          p_notes: null
-        });
-
+        let stored: PendingBalance | null = null;
+        try { stored = parsePendingBalance(window.sessionStorage.getItem(pendingBalanceKey(ownerId))); } catch { stored = null; }
+        if (stored && !samePayload(stored.payload, payload)) {
+          setPendingBalance(stored);
+          setSyncNote("Hay un ajuste de saldo sin confirmar. Reintentalo con sus datos originales antes de guardar otro.");
+          return "uncertain";
+        }
+        let attempt = stored;
+        if (!attempt) {
+          // Narrow the window for a stale measurement: if production or another
+          // session changed the balance since the modal opened, show it first.
+          const { data: fresh, error: freshError } = await supabase.from("filament_rolls").select("*").eq("id", roll.id).limit(1);
+          if (activeUserId.current !== ownerId) return "uncertain";
+          const current = Array.isArray(fresh) ? fresh[0] as FilamentRoll | undefined : undefined;
+          if (freshError || !current) {
+            setSyncNote("No pudimos comprobar el saldo actual. No se guardó nada; reintentá.");
+            return "rejected";
+          }
+          const freshRoll = normalizeRollData(current);
+          if (Math.round(Number(freshRoll.available_weight_g) * 100) !== Math.round(before * 100) || freshRoll.status !== roll.status) {
+            setRolls((items) => items.map((item) => item.id === freshRoll.id ? freshRoll : item));
+            setSyncNote(`El saldo de este rollo cambió a ${Number(freshRoll.available_weight_g)} g mientras lo ajustabas. Revisá el nuevo valor; no se guardó nada.`);
+            return "rejected";
+          }
+          attempt = { id: crypto.randomUUID(), payload, before, startedAt: new Date().toISOString() };
+          try {
+            window.sessionStorage.setItem(pendingBalanceKey(ownerId), JSON.stringify(attempt));
+          } catch {
+            setSyncNote("No pudimos preparar un reintento seguro en este navegador. No se guardó el saldo.");
+            return "rejected";
+          }
+        }
+        setPendingBalance(attempt);
+        let response: { data: unknown; error: { code?: string; message?: string; hint?: string } | null; status: number } | null = null;
+        try {
+          // v2 compares the balance the user saw with the registered one under the
+          // roll lock, so a measurement can never overwrite a concurrent consumption.
+          response = await supabase.rpc("record_roll_weight_v2", {
+            p_request_id: attempt.id,
+            p_expected_available_weight_g: attempt.before,
+            ...attempt.payload
+          });
+        } catch { response = null; }
+        // The account changed while saving: keep the attempt for its owner and
+        // show nothing of it to the current account.
+        if (activeUserId.current !== ownerId) return "uncertain";
+        const { data, error, status } = response ?? { data: null, error: null, status: 0 };
         if (error || !data) {
-          setSyncNote(
-            `No se pudo confirmar el pesaje. Podés reintentar sin duplicar el historial: ${error?.message ?? "respuesta vacía"}`
-          );
-          return false;
+          if (classifyOrderFailure(error, status) === "rejected") {
+            try { window.sessionStorage.removeItem(pendingBalanceKey(ownerId)); } catch { /* storage unavailable */ }
+            setPendingBalance(null);
+            if (isBalanceConflict(error)) {
+              // Nothing was written. Show the registered balance; a new
+              // measurement is a new operation with a new request id.
+              const { data: fresh } = await supabase.from("filament_rolls").select("*").eq("id", roll.id).limit(1);
+              if (activeUserId.current !== ownerId) return "rejected";
+              const current = Array.isArray(fresh) ? fresh[0] as FilamentRoll | undefined : undefined;
+              if (current) {
+                const freshRoll = normalizeRollData(current);
+                setRolls((items) => items.map((item) => item.id === freshRoll.id ? freshRoll : item));
+                setSyncNote(`El saldo de este rollo cambió a ${Number(freshRoll.available_weight_g)} g mientras lo ajustabas. Revisá el nuevo valor; no se guardó nada.`);
+              } else {
+                setSyncNote("El saldo de este rollo cambió mientras lo ajustabas. Recargá para ver el valor actual; no se guardó nada.");
+              }
+              return "rejected";
+            }
+            setSyncNote(error?.message ?? "El saldo fue rechazado.");
+            return "rejected";
+          }
+          setSyncNote(`No pudimos confirmar el saldo: ${error?.message ?? "sin respuesta del servidor"}. Reintentalo sin duplicar el pesaje.`);
+          return "uncertain";
         }
-
         const result = data as WeightMutationResult;
+        if (!result.roll || !result.event) {
+          setSyncNote("La respuesta del saldo llegó incompleta. Reintentalo sin duplicar el pesaje.");
+          return "uncertain";
+        }
         const savedRoll = normalizeRollData(result.roll);
-        setRolls((current) =>
-          current.map((roll) => (roll.id === savedRoll.id ? savedRoll : roll))
-        );
-        setWeighingEvents((current) => [
-          result.event,
-          ...current.filter((event) => event.id !== result.event.id)
-        ]);
-        setSyncNote(result.replayed
-          ? "Este pesaje ya estaba guardado; recuperamos el resultado sin duplicarlo."
-          : successNote);
-        weightRequest.current = null;
-        return true;
+        setRolls((current) => current.map((item) => (item.id === savedRoll.id ? savedRoll : item)));
+        setWeighingEvents((current) => [result.event, ...current.filter((event) => event.id !== result.event.id)]);
+        try { window.sessionStorage.removeItem(pendingBalanceKey(ownerId)); } catch { /* storage unavailable */ }
+        setPendingBalance(null);
+        setSyncNote(result.replayed ? "Este ajuste ya estaba guardado; recuperamos su resultado sin duplicarlo." : savedNote);
+        return "saved";
       }
 
       const localEvent: WeighingEvent = {
         id: crypto.randomUUID(),
         request_id: crypto.randomUUID(),
-        roll_id: selectedRoll.id,
-        spool_id: selectedRoll.spool_id,
-        spool_type_id: input.spoolTypeId,
-        measurement_kind: input.kind,
-        gross_weight_g: input.grossWeight,
-        tare_weight_g: input.tareWeight,
-        available_weight_g: availableWeight,
-        tare_confidence: input.confidence,
-        weight_source: input.source,
-        notes: null,
+        roll_id: roll.id,
+        spool_id: roll.spool_id,
+        spool_type_id: payload.p_spool_type_id,
+        measurement_kind: payload.p_measurement_kind,
+        gross_weight_g: payload.p_gross_weight_g,
+        tare_weight_g: payload.p_tare_weight_g,
+        available_weight_g: payload.p_available_weight_g,
+        tare_confidence: payload.p_tare_confidence,
+        weight_source: payload.p_weight_source,
+        notes: payload.p_notes,
         measured_at: new Date().toISOString()
       };
-      setRolls((current) =>
-        current.map((roll) =>
-          roll.id === selectedRoll.id
-            ? { ...roll, available_weight_g: availableWeight, status }
-            : roll
-        )
-      );
+      setRolls((current) => current.map((item) => item.id === roll.id
+        ? { ...item, available_weight_g: payload.p_available_weight_g, status: normalizeStatus(payload.p_available_weight_g, item.low_threshold_g, item.status) }
+        : item));
       setWeighingEvents((current) => [localEvent, ...current]);
-      setSyncNote(successNote);
-      return true;
+      setSyncNote(`${savedNote} Guardado en este dispositivo.`);
+      return "saved";
     } catch (error) {
-      const message = error instanceof Error ? error.message : "error inesperado";
-      setSyncNote(`No se pudo ajustar el peso: ${message}`);
-      return false;
+      if (activeUserId.current !== ownerId) return "uncertain";
+      setSyncNote(`No pudimos confirmar el saldo: ${error instanceof Error ? error.message : "error inesperado"}.`);
+      return "uncertain";
     } finally {
-      setIsSavingWeight(false);
+      if (savingBalanceOwnerRef.current === owner) savingBalanceOwnerRef.current = null;
+      setSavingBalanceOwner((current) => current === owner ? null : current);
     }
   }
 
-  async function adjustAvailableWeight(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!selectedRoll) return;
-    const form = new FormData(event.currentTarget);
-    const availableWeight = Math.min(
-      Number(selectedRoll.initial_weight_g),
-      Math.max(0, parseNumber(form.get("available_weight_g"), selectedRoll.available_weight_g))
-    );
-    await saveAvailableWeight(
-      availableWeight,
-      usingSupabase ? "Ajuste manual guardado con historial" : "Peso actualizado en el inventario local",
-      {
-        kind: "manual",
-        grossWeight: null,
-        tareWeight: null,
-        spoolTypeId: null,
-        confidence: "unknown",
-        source: "Ajuste manual"
-      }
-    );
+  async function retryRollBalance(): Promise<BalanceOutcome> {
+    if (!pendingBalance) return "rejected";
+    const outcome = await saveRollBalance(pendingBalance.payload, pendingBalance.before);
+    if (outcome === "saved") closeBalance();
+    return outcome;
   }
 
-  async function adjustFromMeasuredWeight(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!selectedRoll) return;
-    const form = new FormData(event.currentTarget);
-    const totalWeight = parseNumber(form.get("measured_total_weight_g"), -1);
-    const tareWeight = parseNumber(form.get("tare_weight_g"), -1);
-    const calculatedWeight = Math.round((totalWeight - tareWeight) * 100) / 100;
+  function discardRollBalance() {
+    // Forgets the local attempt only; nothing is cancelled on the server.
+    if (signedInUserId) {
+      try { window.sessionStorage.removeItem(pendingBalanceKey(signedInUserId)); } catch { /* storage unavailable */ }
+    }
+    setPendingBalance(null);
+    setSyncNote("Descartamos el estado local del ajuste. No se canceló nada en el servidor: si se guardó, aparecerá al recargar.");
+  }
 
-    if (totalWeight < 0 || tareWeight < 0 || calculatedWeight < 0) {
-      setSyncNote("Revisá el peso total y la tara: el resultado no puede ser negativo.");
-      return;
-    }
-    if (calculatedWeight > Number(selectedRoll.initial_weight_g)) {
-      setSyncNote(`El resultado supera los ${selectedRoll.initial_weight_g} g nominales del rollo. Revisá la tara.`);
-      return;
-    }
+  function openBalance(rollId: string, mode: BalanceMode = "net") {
+    setSelectedId(rollId);
+    setBalanceMode(mode);
+    setBalanceRollId(rollId);
+  }
 
-    const saved = await saveAvailableWeight(
-      calculatedWeight,
-      `Balanza: ${totalWeight} g − tara ${tareWeight} g = ${calculatedWeight} g disponibles`,
-      {
-        kind: "scale",
-        grossWeight: totalWeight,
-        tareWeight,
-        spoolTypeId: weighingSpoolTypeId || null,
-        confidence: weighingConfidence,
-        source: spoolTypes.find((type) => type.id === weighingSpoolTypeId)?.weight_source ?? "Tara indicada manualmente"
-      }
-    );
-    if (saved) {
-      setMeasuredTotalWeight("");
-      if (event.currentTarget.id === "quick-weigh-sheet") setShowQuickWeigh(false);
-    }
+  function closeBalance() {
+    setBalanceRollId("");
+  }
+
+  function reorderFromRoll(roll: FilamentRoll) {
+    // The purchase flow replaces the details view instead of stacking on it.
+    setShowRollDetail(false);
+    // Identity and nominal weight only, exactly as recorded (SIP-01b, #94);
+    // price and presentation are typed for the new purchase.
+    const nominal = Number(roll.initial_weight_g);
+    setReorderSeed({ brand: roll.brand, material: roll.material, product_line: roll.product_line ?? "",
+      color_name: roll.color_name, color_hex: roll.color_hex, ...(nominal > 0 ? { quantity_g: nominal } : {}) });
+    setShowPurchaseOrders(true);
+  }
+
+  function openRollDetail(rollId: string, tab: RollDetailTab = "summary") {
+    setSelectedId(rollId);
+    setRollDetailTab(tab);
+    setShowRollDetail(true);
+  }
+
+  function closeRollDetail() {
+    setShowRollDetail(false);
+    // The list stays mounted, so filters and scroll are kept; return focus to the card.
+    window.setTimeout(() => document.querySelector<HTMLElement>(`[data-roll-open="${CSS.escape(selectedId)}"]`)?.focus(), 0);
   }
 
   async function addSpool(event: React.FormEvent<HTMLFormElement>) {
@@ -3304,27 +3430,23 @@ export default function Home() {
   }
 
   function showScannedRollDetail() {
+    const rollId = scanActionRollId;
     closeScanActions();
     setWorkspaceView("inventory");
-    window.setTimeout(() => {
-      document.getElementById("inventario")?.scrollIntoView({ behavior: "smooth", block: "start" });
-    }, 80);
+    if (rollId) openRollDetail(rollId);
   }
 
   function weighScannedRoll() {
+    const rollId = scanActionRollId;
     closeScanActions();
-    setShowQuickWeigh(true);
-    setIsWeighingHighlighted(true);
-    window.setTimeout(() => setIsWeighingHighlighted(false), 1800);
+    if (rollId) openBalance(rollId, "scale");
   }
 
   function consumeScannedRoll() {
+    const rollId = scanActionRollId;
     closeScanActions();
     setWorkspaceView("inventory");
-    window.setTimeout(() => {
-      document.getElementById("consume-selected-roll")?.scrollIntoView({ behavior: "smooth", block: "center" });
-      document.getElementById("consumption-project-name")?.focus();
-    }, 80);
+    if (rollId) openConsumption(rollId);
   }
 
   async function copyScannedRollLink() {
@@ -3496,13 +3618,14 @@ export default function Home() {
   }
 
   function goToWeighing() {
-    if (!selectedRoll) {
+    // Archived rolls are excluded: saving a balance would reactivate them.
+    const target = (selectedRoll && selectedRoll.status !== "archived" ? selectedRoll : undefined)
+      ?? rolls.find((roll) => roll.status !== "archived");
+    if (!target) {
       setSyncNote("Agregá o seleccioná un rollo antes de pesar.");
       return;
     }
-    setShowQuickWeigh(true);
-    setIsWeighingHighlighted(true);
-    window.setTimeout(() => setIsWeighingHighlighted(false), 1800);
+    openBalance(target.id, "scale");
   }
 
   function openAccount() {
@@ -3526,7 +3649,8 @@ export default function Home() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const rollId = params.get("roll");
-    if (rollId) { setSelectedId(rollId); setWorkspaceView("inventory"); }
+    // QR / NFC deep link: open that roll's details directly (#101).
+    if (rollId) { setSelectedId(rollId); setWorkspaceView("inventory"); setShowRollDetail(true); }
   }, []);
 
   const brands = ["Todos", ...Array.from(new Set([...brandOptions, ...rolls.map((roll) => roll.brand)]))];
@@ -3535,25 +3659,26 @@ export default function Home() {
     ...Array.from(new Set([...materialOptions, ...rolls.map((roll) => roll.material)]))
   ];
   const availableLineOptions = lineOptionsByMaterial[draft.material] ?? ["Genérico"];
-  const measuredRemaining = measuredTotalWeight !== "" && weighingTare !== ""
-    ? Math.round((Number(measuredTotalWeight) - Number(weighingTare)) * 100) / 100
-    : null;
-  const measuredDelta = selectedRoll && measuredRemaining !== null
-    ? Math.round((measuredRemaining - Number(selectedRoll.available_weight_g)) * 100) / 100
-    : null;
   const selectedCostPerGram = selectedRoll?.filament_cost_amount && selectedRoll.initial_weight_g
     ? Number(selectedRoll.filament_cost_amount) / Number(selectedRoll.initial_weight_g)
     : null;
   const selectedRemainingValue = selectedRoll?.filament_cost_amount != null && selectedRoll.initial_weight_g
     ? Number(selectedRoll.available_weight_g) / Number(selectedRoll.initial_weight_g) * Number(selectedRoll.filament_cost_amount)
     : null;
-  const selectedConsumedValue = selectedRoll?.filament_cost_amount != null && selectedRemainingValue !== null
-    ? Math.max(0, Number(selectedRoll.filament_cost_amount) - selectedRemainingValue)
+  // "Consumido" is the recorded usage cost (production + individual) in the roll's
+  // own currency; what the original cost does not explain is shown apart as
+  // adjustments, never labelled as consumption (#101).
+  const selectedMovementTotals = movementTotals(selectedMovements);
+  const selectedConsumedValue = selectedRoll && selectedRoll.filament_cost_amount != null
+    ? selectedMovementTotals.costByCurrency[selectedRoll.currency] ?? 0
+    : null;
+  const selectedAdjustedValue = selectedRoll?.filament_cost_amount != null && selectedRemainingValue !== null && selectedConsumedValue !== null
+    ? Math.round((Number(selectedRoll.filament_cost_amount) - selectedRemainingValue - selectedConsumedValue) * 100) / 100
     : null;
   const isDemoMode = dataMode === "demo";
   const workspaceSection: WorkspaceSection = showSupplies ? "supplies" : showProjects ? "projects" : showPurchaseOrders ? "purchases"
     : showSpools ? "spools" : showReport ? "reports" : showProfile ? profileInitialView === "production" ? "costs" : "account" : showLogin ? "account"
-    : showQrScanner ? "scan" : showQuickWeigh ? "weigh" : workspaceView;
+    : showQrScanner ? "scan" : balanceRollId ? "weigh" : workspaceView;
   function navigateWorkspace(section: WorkspaceSection) {
     setShowWorkspaceMenu(false);
     if (section === "supplies") setShowSupplies(true);
@@ -3582,6 +3707,80 @@ export default function Home() {
           <h1>Cargando filamentos...</h1>
         </section>
       </main>
+    );
+  }
+
+  function newestRoll<R extends FilamentRoll>(items: readonly R[]) {
+    return items.reduce((latest, roll) => (roll.created_at ?? "") > (latest.created_at ?? "") ? roll : latest, items[0]);
+  }
+
+  function openProjectFromRestock(projectId: string) {
+    setRestockView(null);
+    setProjectFocusId(projectId);
+    setShowProjects(true);
+  }
+
+  function openRollFromRestock(rollId: string) {
+    setRestockView(null);
+    openRollDetail(rollId);
+  }
+
+  // INV-REPL-01 (#102): one compact card per exact filament profile.
+  function renderRestockCard(group: ProfileGroup<FilamentRoll>) {
+    const latest = newestRoll(group.rolls);
+    const name = `${latest.brand} ${latest.color_name}`;
+    const grams = (value: number) => formatNumber(value, spoolLanguage, { maximumFractionDigits: 0 });
+    const need = group.need ?? "backed";
+    return (
+      <article className={`restock-card restock-${need}`} key={group.key} data-profile-key={group.key}>
+        <div className="restock-card-main">
+          <span className="restock-swatch" style={{ backgroundColor: latest.color_hex }} aria-hidden="true" />
+          <div className="restock-identity">
+            <h4>{latest.color_name}</h4>
+            <p>{latest.brand} · {latest.material} · {latest.product_line || spoolText("restock.noLine")}</p>
+          </div>
+          <span className={`restock-status restock-status-${need}`}>{spoolText(`restock.status.${need}`)}</span>
+        </div>
+        <div className="restock-facts">
+          <strong>{spoolText("restock.total", { grams: grams(group.totalGrams) })}</strong>
+          <span>{spoolText("restock.threshold", { grams: grams(group.thresholdGrams) })}</span>
+          <span className="restock-hex">{latest.color_hex.toUpperCase()}</span>
+          <span>{group.rolls.length === 1
+            ? spoolText("restock.rollsOne")
+            : spoolText("restock.rolls", { count: group.rolls.length, low: group.lowCount, empty: group.emptyCount })}</span>
+        </div>
+        <details className="restock-rolls">
+          <summary>{spoolText("restock.showRolls", { count: group.rolls.length })}</summary>
+          <ul>
+            {group.rolls.map((roll) => {
+              const level = inventoryLevelForRoll(roll);
+              return (
+                <li key={roll.id}>
+                  <button type="button" onClick={() => openRollDetail(roll.id)} aria-label={spoolText("restock.rollOpen", { code: rollShortCode(roll.id) })}>
+                    <span className="roll-code">{rollShortCode(roll.id)}</span>
+                    <span>{grams(Number(roll.available_weight_g))} g</span>
+                    <small className={inventoryLevelClass(level)}>{inventoryLevelLabels[level]}</small>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </details>
+        <div className="restock-actions">
+          <button className="primary-action" type="button" aria-label={spoolText("restock.reorderLabel", { name })} onClick={() => reorderFromRoll(latest)}>
+            <ShoppingCart size={15} aria-hidden="true" /><span>{spoolText("restock.reorder")}</span>
+          </button>
+          <button className="secondary-action" type="button" aria-label={spoolText("restock.historyLabel", { name })} onClick={() => setRestockView({ kind: "history", key: group.key })}>
+            <History size={15} aria-hidden="true" /><span>{spoolText("restock.history")}</span>
+          </button>
+          <button className="secondary-action" type="button" aria-label={spoolText("restock.projectsLabel", { name })} onClick={() => setRestockView({ kind: "projects", key: group.key })}>
+            <FolderKanban size={15} aria-hidden="true" /><span>{spoolText("restock.projects")}</span>
+          </button>
+          <button className="secondary-action restock-where" type="button" disabled title={spoolText("restock.whereHelp")} aria-describedby="restock-where-help">
+            <Store size={15} aria-hidden="true" /><span>{spoolText("restock.where")}</span>
+          </button>
+        </div>
+      </article>
     );
   }
 
@@ -3720,8 +3919,8 @@ export default function Home() {
         </article>
         <article>
           <AlertTriangle size={18} aria-hidden="true" />
-          <strong>{dashboard.lowCount}</strong>
-          <span>bajos</span>
+          <strong>{dashboard.restockCount}</strong>
+          <span>{spoolText("restock.metric")}</span>
         </article>
         <article>
           <Sparkles size={18} aria-hidden="true" />
@@ -3989,174 +4188,381 @@ export default function Home() {
         </ModalFrame>
       )}
 
-      {showQuickWeigh && selectedRoll && (
-        <div
-          className="modal-backdrop quick-weigh-backdrop"
-          role="presentation"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget && !isSavingWeight) setShowQuickWeigh(false);
-          }}
-        >
-          <section
-            className="panel modal-panel quick-weigh-panel"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="quick-weigh-title"
-          >
-            <div className="modal-head quick-weigh-head">
-              <div>
-                <p className="eyebrow">Balanza</p>
-                <h2 id="quick-weigh-title">Actualizar peso</h2>
+      {showRollDetail && detailRoll && selectedRoll && (
+        <ModalFrame title={selectedRoll.color_name} titleId="roll-detail-title" eyebrow={spoolText("rollDetail.eyebrow")}
+          className="roll-detail-modal" onClose={closeRollDetail} closeLabel={spoolText("rollDetail.close")} lang={spoolLanguage}
+          viewKey={selectedRoll.id}>
+          <div className="roll-detail-hero">
+            <span className="detail-swatch" style={{ backgroundColor: selectedRoll.color_hex }} aria-hidden="true" />
+            <div className="roll-detail-hero-main">
+              <div className="detail-badges">
+                <p className={statusClass(selectedRoll.status)}>{statusLabels[selectedRoll.status]}</p>
+                {selectedInventoryLevel && (
+                  <span className={inventoryLevelClass(selectedInventoryLevel)}>
+                    {inventoryLevelLabels[selectedInventoryLevel]}
+                  </span>
+                )}
+                {isDemoMode && <span className="demo-pill">Muestra</span>}
+                {selectedHasManualOpeningBalance && <span className="opening-balance-pill">Saldo inicial</span>}
               </div>
-              <button
-                className="modal-close"
-                type="button"
-                onClick={() => setShowQuickWeigh(false)}
-                disabled={isSavingWeight}
-                aria-label="Cerrar pesaje"
-              >
-                <X size={20} aria-hidden="true" />
-              </button>
+              <p>{selectedRoll.brand} · {selectedRoll.product_line || "Sin línea"} · {selectedRoll.material}</p>
+              <small>{spoolText("balance.code", { code: rollShortCode(selectedRoll.id) })}</small>
             </div>
+            <div className="roll-detail-balance">
+              <span>{spoolText("rollDetail.balance")}</span>
+              <strong>{Math.round(Number(selectedRoll.available_weight_g))} g</strong>
+              <small>{spoolText("rollDetail.ofNominal", { grams: Math.round(Number(selectedRoll.initial_weight_g)) })}</small>
+              <span className="progress-track" aria-hidden="true">
+                <span className="progress-fill" style={{ width: `${Math.max(0, Math.min(100, Number(selectedRoll.available_weight_g) / Number(selectedRoll.initial_weight_g) * 100))}%` }} />
+              </span>
+            </div>
+          </div>
 
-            <form className="quick-weigh-form" id="quick-weigh-sheet" onSubmit={adjustFromMeasuredWeight}>
-              <label className="quick-roll-picker">
-                Rollo
-                <select
-                  value={selectedRoll.id}
-                  disabled={isSavingWeight}
-                  onChange={(event) => {
-                    setSelectedId(event.target.value);
-                    setMeasuredTotalWeight("");
-                    weightRequest.current = null;
-                  }}
-                >
-                  {rolls.map((roll) => (
-                    <option key={roll.id} value={roll.id}>
-                      {roll.color_name} · {roll.brand} · {Math.round(Number(roll.available_weight_g))} g
-                    </option>
-                  ))}
-                </select>
-              </label>
+          <div className="roll-detail-quick" role="group" aria-label={spoolText("rollDetail.quick")}>
+            <button className="primary-action" type="button" onClick={() => openBalance(selectedRoll.id)}>
+              <Weight size={17} aria-hidden="true" /> {spoolText("rollCard.balance")}
+            </button>
+            <button className="secondary-action" type="button" onClick={() => openConsumption(selectedRoll.id)}>
+              <History size={17} aria-hidden="true" /> {spoolText("rollCard.consume")}
+            </button>
+            <button className="secondary-action" type="button" onClick={() => reorderFromRoll(selectedRoll)}>
+              <ShoppingCart size={17} aria-hidden="true" /> Comprar de nuevo
+            </button>
+          </div>
 
-              <div className="quick-weigh-card">
-                <span className="quick-weigh-swatch" style={{ backgroundColor: selectedRoll.color_hex }} />
-                <div>
-                  {isDemoMode && <span className="demo-pill">Muestra</span>}
-                  <strong>{selectedRoll.color_name}</strong>
-                  <span>{selectedRoll.brand} · {selectedRoll.product_line || "Sin línea"} · {selectedRoll.material}</span>
-                  <small>{Math.round(Number(selectedRoll.available_weight_g))} g guardados ahora</small>
-                </div>
-              </div>
-
-              {isDemoMode && (
-                <p className="demo-weigh-note">
-                  Si guardás este pesaje, la app pasa a modo local en esta PC. No afecta tu inventario real.
-                </p>
-              )}
-
-              <label>
-                Peso total medido
-                <input
-                  ref={quickWeighInputRef}
-                  name="measured_total_weight_g"
-                  required
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  inputMode="decimal"
-                  placeholder="Ej. 469"
-                  value={measuredTotalWeight}
-                  disabled={isSavingWeight}
-                  onChange={(event) => setMeasuredTotalWeight(event.target.value)}
-                />
-              </label>
-
-              <label>
-                Referencia de tara
-                <select
-                  value={weighingSpoolTypeId}
-                  disabled={isSavingWeight}
-                  onChange={(event) => {
-                    const typeId = event.target.value;
-                    const type = spoolTypes.find((item) => item.id === typeId);
-                    setWeighingSpoolTypeId(typeId);
-                    if (type) {
-                      setWeighingTare(String(type.total_tare_g));
-                      setWeighingConfidence(type.tare_confidence);
-                    } else {
-                      setWeighingConfidence("unknown");
-                    }
-                    weightRequest.current = null;
-                  }}
-                >
-                  <option value="">Tara manual</option>
-                  {spoolTypes.map((type) => (
-                    <option key={type.id} value={type.id}>
-                      {type.manufacturer} · {type.name} · {type.total_tare_g} g
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <div className="quick-weigh-row">
-                <label>
-                  Tara
-                  <input
-                    name="tare_weight_g"
-                    required
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    inputMode="decimal"
-                    placeholder="Ej. 254"
-                    value={weighingTare}
-                    disabled={isSavingWeight}
-                    onChange={(event) => {
-                      setWeighingTare(event.target.value);
-                      weightRequest.current = null;
-                    }}
-                  />
-                </label>
-                <label>
-                  Confianza
-                  <select
-                    value={weighingConfidence}
-                    disabled={isSavingWeight}
-                    onChange={(event) => {
-                      setWeighingConfidence(event.target.value as TareConfidence);
-                      weightRequest.current = null;
-                    }}
-                  >
-                    <option value="verified">Verificada</option>
-                    <option value="estimated">Estimada</option>
-                    <option value="unknown">Desconocida</option>
-                  </select>
-                </label>
-              </div>
-
-              <div className={measuredRemaining != null && measuredRemaining < 0 ? "quick-weigh-result invalid" : "quick-weigh-result"}>
-                <span>Disponible calculado</span>
-                <strong>{measuredRemaining == null ? "—" : `${measuredRemaining.toLocaleString("es-CR")} g`}</strong>
-                <small>
-                  {measuredDelta == null
-                    ? "Peso total menos tara"
-                    : `${formatSignedGrams(measuredDelta)} vs registro actual`}
-                </small>
-              </div>
-
-              <button
-                className="primary-action"
-                type="submit"
-                disabled={isSavingWeight || measuredRemaining == null || measuredRemaining < 0}
-              >
-                <Weight size={18} aria-hidden="true" />
-                {isSavingWeight ? "Guardando pesaje..." : "Guardar pesaje"}
+          <div className="roll-detail-tabs" role="tablist" aria-label={spoolText("rollDetail.tabs")}>
+            {ROLL_DETAIL_TABS.map((tab, index) => (
+              <button key={tab} id={`roll-tab-${tab}`} type="button" role="tab" aria-selected={rollDetailTab === tab}
+                aria-controls={`roll-panel-${tab}`} tabIndex={rollDetailTab === tab ? 0 : -1}
+                className={rollDetailTab === tab ? "active" : ""}
+                onClick={() => setRollDetailTab(tab)}
+                onKeyDown={(event) => {
+                  if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+                  event.preventDefault();
+                  const next = ROLL_DETAIL_TABS[(index + (event.key === "ArrowRight" ? 1 : ROLL_DETAIL_TABS.length - 1)) % ROLL_DETAIL_TABS.length];
+                  setRollDetailTab(next);
+                  window.setTimeout(() => document.getElementById(`roll-tab-${next}`)?.focus(), 0);
+                }}>
+                {spoolText(`rollDetail.tab.${tab}` as MessageKey)}
               </button>
-            </form>
-          </section>
-        </div>
+            ))}
+          </div>
+
+          <div className="roll-detail-panel" role="tabpanel" id={`roll-panel-${rollDetailTab}`} aria-labelledby={`roll-tab-${rollDetailTab}`}>
+            {rollDetailTab === "summary" && (
+              <>
+                {!selectedRollPurchase && (
+                  <p className="missing-purchase-alert">
+                    <AlertTriangle size={16} aria-hidden="true" />
+                    El costo de este rollo está incompleto porque no existe una compra en su historial.
+                  </p>
+                )}
+                {selectedHasManualOpeningBalance && (
+                  <p className="opening-balance-alert">
+                    <AlertTriangle size={16} aria-hidden="true" />
+                    Este rollo entró con saldo inicial cargado manualmente. Pesalo cuando podás para convertirlo en dato verificado.
+                  </p>
+                )}
+                <div className="detail-facts">
+                  <span>{Math.round(selectedRoll.available_weight_g)} g disponibles</span>
+                  <span>{Math.round(selectedRoll.initial_weight_g)} g iniciales</span>
+                  <span>{selectedRoll.location || "Sin ubicación"}</span>
+                  <span>{selectedRoll.package_type === "refill" ? "Refill · sin spool" : "Comprado con spool"}</span>
+                  <span>{selectedSpool ? `Spool ${selectedSpool.code}` : "Sin spool asignado"}</span>
+                  <span>
+                    {selectedCostPerGram === null
+                      ? "Costo por gramo pendiente"
+                      : `${formatMoney(selectedRoll.currency, selectedCostPerGram)} / g`}
+                  </span>
+                </div>
+                {selectedRoll.drying_notes && <p className="notes">{selectedRoll.drying_notes}</p>}
+              </>
+            )}
+
+            {rollDetailTab === "identity" && (
+              <>
+                <dl className="roll-detail-list">
+                  <div><dt>{spoolText("rollDetail.brand")}</dt><dd>{selectedRoll.brand}</dd></div>
+                  <div><dt>{spoolText("rollDetail.line")}</dt><dd>{selectedRoll.product_line || "Sin línea"}</dd></div>
+                  <div><dt>{spoolText("rollDetail.material")}</dt><dd>{selectedRoll.material}</dd></div>
+                  <div><dt>{spoolText("rollDetail.color")}</dt><dd><span className="mini-swatch" style={{ backgroundColor: selectedRoll.color_hex }} aria-hidden="true" /> {selectedRoll.color_name} · {selectedRoll.color_hex}</dd></div>
+                  <div><dt>{spoolText("rollDetail.nominal")}</dt><dd>{Math.round(Number(selectedRoll.initial_weight_g))} g</dd></div>
+                  <div><dt>{spoolText("rollDetail.threshold")}</dt><dd>{Math.round(Number(selectedRoll.low_threshold_g))} g</dd></div>
+                  <div><dt>{spoolText("rollDetail.location")}</dt><dd>{selectedRoll.location || "Sin ubicación"}</dd></div>
+                  <div><dt>{spoolText("rollDetail.presentation")}</dt><dd>{selectedRoll.package_type === "refill" ? "Refill · sin spool" : "Comprado con spool"}</dd></div>
+                  <div><dt>{spoolText("rollDetail.spool")}</dt><dd>{selectedSpool ? `Spool ${selectedSpool.code}` : "Sin spool asignado"}</dd></div>
+                  <div><dt>{spoolText("rollDetail.code")}</dt><dd>{rollShortCode(selectedRoll.id)}</dd></div>
+                </dl>
+                {selectedRoll.drying_notes && <p className="notes">{selectedRoll.drying_notes}</p>}
+                <div className="detail-actions">
+                  <button className="secondary-action" type="button" onClick={() => setEditingRollId(selectedRoll.id)}>
+                    <Pencil size={16} aria-hidden="true" />
+                    <span>Editar filamento</span>
+                  </button>
+                  <button className="secondary-action" type="button" onClick={() => setPrintProfileRollId(selectedRoll.id)}>
+                    <SlidersHorizontal size={16} aria-hidden="true" />
+                    <span>Perfiles de impresión</span>
+                  </button>
+                </div>
+                {selectedRoll.photo_url && (
+                  <div className="link-actions">
+                    <a href={selectedRoll.photo_url} target="_blank" rel="noreferrer">
+                      <Camera size={16} aria-hidden="true" />
+                      Foto
+                    </a>
+                  </div>
+                )}
+              </>
+            )}
+
+            {rollDetailTab === "costs" && (
+              <>
+                {!selectedRollPurchase && (
+                  <p className="missing-purchase-alert">
+                    <AlertTriangle size={16} aria-hidden="true" />
+                    El costo de este rollo está incompleto porque no existe una compra en su historial.
+                  </p>
+                )}
+                <section className="value-summary" aria-label="Valor del rollo">
+                  <article>
+                    <span>Compra original</span>
+                    <strong>
+                      {selectedRoll.price_amount == null
+                        ? "Sin precio"
+                        : formatMoney(selectedRoll.currency, Number(selectedRoll.price_amount))}
+                    </strong>
+                    <small>{selectedRoll.package_type === "spooled" ? "Incluye spool" : "Solo filamento"}</small>
+                  </article>
+                  <article>
+                    <span>Filamento consumible</span>
+                    <strong>
+                      {selectedRoll.filament_cost_amount == null
+                        ? "Sin dato"
+                        : formatMoney(selectedRoll.currency, Number(selectedRoll.filament_cost_amount))}
+                    </strong>
+                    <small>
+                      {selectedRoll.spool_cost_amount > 0
+                        ? `${formatMoney(selectedRoll.currency, Number(selectedRoll.spool_cost_amount))} separado del spool`
+                        : "Sin costo de spool separado"}
+                    </small>
+                  </article>
+                  <article>
+                    <span>Valor restante</span>
+                    <strong>
+                      {selectedRemainingValue == null
+                        ? "Pendiente"
+                        : formatMoney(selectedRoll.currency, selectedRemainingValue)}
+                    </strong>
+                    <small>
+                      {selectedCostPerGram === null
+                        ? "Registrá costo para calcularlo"
+                        : `${formatMoney(selectedRoll.currency, selectedCostPerGram)} / g`}
+                    </small>
+                  </article>
+                  <article>
+                    <span>{spoolText("rollDetail.consumedRecorded")}</span>
+                    <strong>{selectedConsumedValue == null ? "Pendiente" : formatMoney(selectedRoll.currency, selectedConsumedValue)}</strong>
+                    <small>{spoolText("rollDetail.consumedHelp")}</small>
+                  </article>
+                  <article>
+                    <span>{spoolText("rollDetail.adjusted")}</span>
+                    <strong>{selectedAdjustedValue == null ? "Pendiente" : formatMoney(selectedRoll.currency, selectedAdjustedValue)}</strong>
+                    <small>{spoolText("rollDetail.adjustedHelp")}</small>
+                  </article>
+                </section>
+                <div className="detail-actions">
+                  <button className="secondary-action" type="button" onClick={() => setPurchaseHistoryRollId(selectedRoll.id)}>
+                    <History size={16} aria-hidden="true" />
+                    <span>Compras anteriores</span>
+                  </button>
+                  {selectedRollPurchase ? (
+                    <button className="secondary-action" type="button" onClick={() => setCorrectingPurchaseId(selectedRollPurchase.original.id)}>
+                      <ReceiptText size={16} aria-hidden="true" />
+                      <span>Corregir compra</span>
+                    </button>
+                  ) : (
+                    <button className="secondary-action missing-purchase-action" type="button" onClick={() => setMissingPurchaseRollId(selectedRoll.id)}>
+                      <AlertTriangle size={16} aria-hidden="true" />
+                      <span>Registrar compra faltante</span>
+                    </button>
+                  )}
+                  <button className="secondary-action" type="button" onClick={() => reorderFromRoll(selectedRoll)}>
+                    <ShoppingCart size={16} aria-hidden="true" />
+                    <span>Comprar de nuevo</span>
+                  </button>
+                </div>
+                {selectedRoll.purchase_url && (
+                  <div className="link-actions">
+                    <a href={selectedRoll.purchase_url} target="_blank" rel="noreferrer">
+                      <LinkIcon size={16} aria-hidden="true" />
+                      Comprar
+                    </a>
+                  </div>
+                )}
+              </>
+            )}
+
+            {rollDetailTab === "movements" && (
+              <>
+                <div className="detail-actions">
+                  <button className="secondary-action" type="button" onClick={() => openBalance(selectedRoll.id)}>
+                    <Weight size={16} aria-hidden="true" />
+                    <span>{spoolText("balance.modeNet")}</span>
+                  </button>
+                  <button className="secondary-action" type="button" onClick={() => openBalance(selectedRoll.id, "scale")}>
+                    <Weight size={16} aria-hidden="true" />
+                    <span>{spoolText("balance.modeScale")}</span>
+                  </button>
+                </div>
+                {selectedRoll.status !== "archived" && (
+                  <button className="primary-action" type="button" onClick={() => openConsumption(selectedRoll.id)}>
+                    <History size={18} aria-hidden="true" /> {spoolText("rollCard.consume")}
+                  </button>
+                )}
+                <RollMovements movements={selectedMovements} lang={spoolLanguage} />
+                {selectedSpool && (
+                  <button
+                    className="secondary-action"
+                    type="button"
+                    disabled={Boolean(pendingSpoolAction)}
+                    onClick={() => releaseSpool(selectedRoll)}
+                  >
+                    {pendingSpoolAction === `release:${selectedSpool.id}`
+                      ? `Liberando ${selectedSpool.code}…`
+                      : `Liberar ${selectedSpool.code} como spool vacío`}
+                  </button>
+                )}
+              </>
+            )}
+
+            {rollDetailTab === "labels" && (
+              <>
+                <p className="form-help">{spoolText("rollDetail.labelsHelp")}</p>
+                <div className="qr-nfc">
+                  <div className="qr-box">
+                    {qrDataUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={qrDataUrl} alt={`QR del rollo ${selectedRoll.color_name}`} />
+                    ) : (
+                      <QrCode size={80} aria-hidden="true" />
+                    )}
+                  </div>
+                  <div className="nfc-actions">
+                    <button type="button" onClick={copySelectedRollPayload}>
+                      <QrCode size={18} aria-hidden="true" />
+                      Copiar etiqueta
+                    </button>
+                    <button type="button" onClick={writeNfcTag}>
+                      <Nfc size={18} aria-hidden="true" />
+                      Escribir NFC
+                    </button>
+                    <button type="button" onClick={scanNfcTag}>
+                      <ScanLine size={18} aria-hidden="true" />
+                      Leer NFC
+                    </button>
+                    {nfcNote && <p>{nfcNote}</p>}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        </ModalFrame>
       )}
+
+      {consumeRoll && (
+        <ConsumptionModal
+          key={`${signedInUserId || "local"}:${consumeRoll.id}`}
+          roll={consumeRoll}
+          projects={projects}
+          requirements={projectRequirements}
+          pending={dataMode === "authenticated" ? pendingConsumption : null}
+          isSaving={savingConsumptionOwner !== null && savingConsumptionOwner === (signedInUserId || "local")}
+          message={syncNote}
+          isDemo={isDemoMode}
+          lang={spoolLanguage}
+          today={new Date().toLocaleDateString("en-CA")}
+          formatAmount={formatMoney}
+          onSave={async (payload, before) => {
+            const outcome = await saveConsumption(payload, before);
+            if (outcome === "saved") setConsumeRollId("");
+            return outcome;
+          }}
+          onRetry={retryConsumption}
+          onDiscard={discardConsumption}
+          onContinueProject={continueConsumptionProject}
+          onClose={() => setConsumeRollId("")}
+        />
+      )}
+
+      {balanceRoll && (
+        <RollBalanceModal
+          key={`${signedInUserId || "local"}:${balanceRoll.id}:${balanceMode}`}
+          roll={balanceRoll}
+          rolls={rolls.filter((roll) => roll.status !== "archived" || roll.id === balanceRoll.id)}
+          spoolTypes={spoolTypes}
+          defaultSpoolTypeId={balanceDefaults(balanceRoll).spoolTypeId}
+          defaultTare={balanceDefaults(balanceRoll).tare}
+          initialMode={balanceMode}
+          pending={dataMode === "authenticated" ? pendingBalance : null}
+          isSaving={savingBalanceOwner !== null && savingBalanceOwner === (signedInUserId || "local")}
+          message={syncNote}
+          isDemo={isDemoMode}
+          lang={spoolLanguage}
+          formatAmount={formatMoney}
+          onSelectRoll={(rollId) => openBalance(rollId, balanceMode)}
+          onSave={async (payload, before) => {
+            const outcome = await saveRollBalance(payload, before);
+            if (outcome === "saved") closeBalance();
+            return outcome;
+          }}
+          onRetry={retryRollBalance}
+          onDiscard={discardRollBalance}
+          onClose={closeBalance}
+        />
+      )}
+
+      {restockView && restockViewRolls.length > 0 && (() => {
+        const latest = newestRoll(restockViewRolls);
+        const subtitle = `${latest.brand} · ${latest.material} · ${latest.product_line || spoolText("restock.noLine")}`;
+        return restockView.kind === "history" ? (
+          <ModalFrame title={`${spoolText("restock.historyTitle")} · ${latest.color_name}`} titleId="restock-history-title" eyebrow={subtitle}
+            className="restock-modal" onClose={() => setRestockView(null)}>
+            <p className="restock-modal-scope">{spoolText("restock.historyScope", { count: restockViewRolls.length })}</p>
+            <RollMovements movements={restockViewMovements} lang={spoolLanguage}
+              rollLabel={(rollId) => {
+                const roll = restockViewRolls.find((item) => item.id === rollId);
+                return roll ? `${rollShortCode(roll.id)}${roll.status === "archived" ? ` · ${spoolText("restock.projectArchived")}` : ""}` : rollShortCode(rollId);
+              }}
+              onOpenProject={openProjectFromRestock} />
+          </ModalFrame>
+        ) : (
+          <ModalFrame title={`${spoolText("restock.projectsTitle")} · ${latest.color_name}`} titleId="restock-projects-title" eyebrow={subtitle}
+            className="restock-modal" onClose={() => setRestockView(null)}>
+            <p className="restock-modal-scope">{spoolText("restock.projectsIntro")}</p>
+            {restockViewProjects.length ? (
+              <ul className="restock-projects">
+                {restockViewProjects.map((item) => (
+                  <li key={item.projectId}>
+                    <div>
+                      <strong>{item.name}</strong>{item.archived && <small className="restock-archived">{spoolText("restock.projectArchived")}</small>}
+                      <p>{item.recipeLines ? spoolText("restock.projectRecipe", { grams: formatNumber(item.plannedGramsPerUnit, spoolLanguage, { maximumFractionDigits: 2 }) }) : spoolText("restock.projectNoRecipe")}</p>
+                      <p>{item.runs
+                        ? spoolText("restock.projectUsed", { grams: formatNumber(item.usedGrams, spoolLanguage, { maximumFractionDigits: 2 }),
+                          runs: item.runs === 1 ? spoolText("restock.projectRunOne") : spoolText("restock.projectRunMany", { count: item.runs }) })
+                        : item.extraGrams ? "" : spoolText("restock.projectUnused")}</p>
+                      {item.extraGrams > 0 && <p>{spoolText("restock.projectExtra", { grams: formatNumber(item.extraGrams, spoolLanguage, { maximumFractionDigits: 2 }) })}</p>}
+                    </div>
+                    <button className="secondary-action" type="button" aria-label={spoolText("restock.projectOpenLabel", { name: item.name })}
+                      onClick={() => openProjectFromRestock(item.projectId)}>
+                      <FolderKanban size={15} aria-hidden="true" />{spoolText("restock.projectOpen")}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : <p className="empty-state">{spoolText("restock.projectsEmpty")}</p>}
+          </ModalFrame>
+        );
+      })()}
 
       {showQrScanner && (
         <div
@@ -4619,6 +5025,7 @@ export default function Home() {
       {showProjects && (
         <ProjectsModal
           key={signedInUserId || "local"}
+          initialRun={consumeRun ?? undefined}
           renderQuotation={supabase && signedInUserId && dataMode === "authenticated" ? (projectId, onBack) => (
             <QuotationModal key={signedInUserId} ownerId={signedInUserId}
               sellerName={userProfile.billing_name || userProfile.display_name || ""}
@@ -4651,7 +5058,8 @@ export default function Home() {
           isSavingRun={isSavingProductionRun}
           isSavingPrinter={isSavingPrinter}
           statusMessage={syncNote}
-          onClose={() => setShowProjects(false)}
+          onClose={() => { setShowProjects(false); setProjectFocusId(""); }}
+          focusProjectId={projectFocusId || undefined}
           onCreateProject={createProject}
           onCompleteRun={completeProductionRun}
           onSavePrinter={savePrinter}
@@ -4691,13 +5099,24 @@ export default function Home() {
             onClick={() => setLowOnly((value) => !value)}
           >
             <ShoppingCart size={16} aria-hidden="true" />
-            Comprar
+            {spoolText("restock.lowFilter")}
           </button>
         </div>
       </section>
 
       <section className="content-grid">
         <div className="roll-list" aria-label="Rollos">
+          {dataMode === "authenticated" && pendingBalance && (
+            <div className="roll-balance-banner" role="status">
+              <AlertTriangle size={16} aria-hidden="true" />
+              <span>{spoolText("balance.pendingOther", { roll: pendingBalanceRoll ? `${pendingBalanceRoll.color_name} · ${rollShortCode(pendingBalanceRoll.id)}` : "—" })}</span>
+              {pendingBalanceRoll && (
+                <button className="secondary-action" type="button" onClick={() => openBalance(pendingBalanceRoll.id)}>
+                  {spoolText("balance.goPending")}
+                </button>
+              )}
+            </div>
+          )}
           {filteredRolls.map((roll) => {
             const percent = Math.max(
               0,
@@ -4707,31 +5126,51 @@ export default function Home() {
             const hasOpeningBalance = manualOpeningBalanceRollIds.has(roll.id);
             const inventoryLevel = inventoryLevelForRoll(roll);
 
+            const code = rollShortCode(roll.id);
+
+            // The card opens the details; quick actions sit beside it (never nested
+            // buttons) and stay visible on touch screens, labelled on hover/focus.
             return (
-              <button
-                key={roll.id}
-                className={isSelected ? "roll-card selected" : "roll-card"}
-                type="button"
-                aria-pressed={isSelected}
-                onClick={() => setSelectedId(roll.id)}
-              >
-                <span className="swatch" style={{ backgroundColor: roll.color_hex }} />
-                <span className="roll-main">
-                  <span className="roll-title">{roll.color_name}</span>
-                  <span className="roll-meta">
-                    {roll.brand} · {roll.product_line || "Sin línea"} · {roll.material}
+              <article key={roll.id} className={isSelected && showRollDetail ? "roll-card selected" : "roll-card"}>
+                <button
+                  className="roll-card-open"
+                  type="button"
+                  data-roll-open={roll.id}
+                  aria-haspopup="dialog"
+                  title={spoolText("rollCard.open", { name: roll.color_name, code })}
+                  onClick={() => openRollDetail(roll.id)}
+                >
+                  <span className="swatch" style={{ backgroundColor: roll.color_hex }} />
+                  <span className="roll-main">
+                    <span className="roll-title">{roll.color_name}</span>
+                    <span className="roll-meta">
+                      {roll.brand} · {roll.product_line || "Sin línea"} · {roll.material}
+                    </span>
+                    <span className="progress-track">
+                      <span className="progress-fill" style={{ width: `${percent}%` }} />
+                    </span>
                   </span>
-                  <span className="progress-track">
-                    <span className="progress-fill" style={{ width: `${percent}%` }} />
+                  <span className="roll-side">
+                    <span className={inventoryLevelClass(inventoryLevel)}>{inventoryLevelLabels[inventoryLevel]}</span>
+                    {isDemoMode && <span className="demo-pill">Muestra</span>}
+                    {hasOpeningBalance && <span className="opening-balance-pill">Saldo inicial</span>}
+                    <small className="roll-code">{code}</small>
+                    <strong>{Math.round(roll.available_weight_g)} g</strong>
                   </span>
-                </span>
-                <span className="roll-side">
-                  <span className={inventoryLevelClass(inventoryLevel)}>{inventoryLevelLabels[inventoryLevel]}</span>
-                  {isDemoMode && <span className="demo-pill">Muestra</span>}
-                  {hasOpeningBalance && <span className="opening-balance-pill">Saldo inicial</span>}
-                  <strong>{Math.round(roll.available_weight_g)} g</strong>
-                </span>
-              </button>
+                </button>
+                {roll.status !== "archived" && (
+                  <div className="roll-card-actions">
+                    <button type="button" onClick={() => openBalance(roll.id)}
+                      aria-label={spoolText("rollCard.balanceLabel", { name: roll.color_name, code })} title={spoolText("rollCard.balance")}>
+                      <Weight size={16} aria-hidden="true" /><span>{spoolText("rollCard.balance")}</span>
+                    </button>
+                    <button type="button" onClick={() => openConsumption(roll.id)}
+                      aria-label={spoolText("rollCard.consumeLabel", { name: roll.color_name, code })} title={spoolText("rollCard.consume")}>
+                      <History size={16} aria-hidden="true" /><span>{spoolText("rollCard.consume")}</span>
+                    </button>
+                  </div>
+                )}
+              </article>
             );
           })}
 
@@ -4740,401 +5179,34 @@ export default function Home() {
           )}
         </div>
 
-        {selectedRoll && (
-          <aside className="panel detail-panel">
-            <div className="detail-head">
-              <span className="detail-swatch" style={{ backgroundColor: selectedRoll.color_hex }} />
-              <div>
-                <div className="detail-badges">
-                  <p className={statusClass(selectedRoll.status)}>{statusLabels[selectedRoll.status]}</p>
-                  {selectedInventoryLevel && (
-                    <span className={inventoryLevelClass(selectedInventoryLevel)}>
-                      {inventoryLevelLabels[selectedInventoryLevel]}
-                    </span>
-                  )}
-                  {isDemoMode && <span className="demo-pill">Muestra</span>}
-                  {selectedHasManualOpeningBalance && <span className="opening-balance-pill">Saldo inicial</span>}
-                </div>
-                <h2>{selectedRoll.color_name}</h2>
-                <p>
-                  {selectedRoll.brand} · {selectedRoll.product_line || "Sin línea"} ·{" "}
-                  {selectedRoll.material}
-                </p>
-              </div>
-            </div>
-
-            <div className="detail-actions">
-              <button
-                className="secondary-action"
-                type="button"
-                onClick={() => setEditingRollId(selectedRoll.id)}
-              >
-                <Pencil size={16} aria-hidden="true" />
-                <span>Editar filamento</span>
-              </button>
-              <button className="secondary-action" type="button" onClick={() => setPrintProfileRollId(selectedRoll.id)}>
-                <SlidersHorizontal size={16} aria-hidden="true" />
-                <span>Perfiles de impresión</span>
-              </button>
-              <button className="secondary-action" type="button" onClick={() => setPurchaseHistoryRollId(selectedRoll.id)}>
-                <History size={16} aria-hidden="true" />
-                <span>Compras anteriores</span>
-              </button>
-              <button className="secondary-action" type="button" onClick={() => {
-                // Identity and nominal weight only; price is typed for the new purchase.
-                setReorderSeed({ brand: selectedRoll.brand, material: selectedRoll.material, product_line: selectedRoll.product_line || "Genérico",
-                  color_name: selectedRoll.color_name, color_hex: selectedRoll.color_hex, quantity_g: Number(selectedRoll.initial_weight_g) || 1000 });
-                setShowPurchaseOrders(true);
-              }}>
-                <ShoppingCart size={16} aria-hidden="true" />
-                <span>Comprar de nuevo</span>
-              </button>
-              {selectedRollPurchase ? (
-                <button
-                  className="secondary-action"
-                  type="button"
-                  onClick={() => setCorrectingPurchaseId(selectedRollPurchase.original.id)}
-                >
-                  <ReceiptText size={16} aria-hidden="true" />
-                  <span>Corregir compra</span>
-                </button>
-              ) : (
-                <button
-                  className="secondary-action missing-purchase-action"
-                  type="button"
-                  onClick={() => setMissingPurchaseRollId(selectedRoll.id)}
-                >
-                  <AlertTriangle size={16} aria-hidden="true" />
-                  <span>Registrar compra faltante</span>
-                </button>
-              )}
-            </div>
-
-            {!selectedRollPurchase && (
-              <p className="missing-purchase-alert">
-                <AlertTriangle size={16} aria-hidden="true" />
-                El costo de este rollo está incompleto porque no existe una compra en su historial.
-              </p>
-            )}
-
-            {selectedHasManualOpeningBalance && (
-              <p className="opening-balance-alert">
-                <AlertTriangle size={16} aria-hidden="true" />
-                Este rollo entró con saldo inicial cargado manualmente. Pesalo cuando podás para convertirlo en dato verificado.
-              </p>
-            )}
-
-            <div className="detail-facts">
-              <span>{Math.round(selectedRoll.available_weight_g)} g disponibles</span>
-              <span>{Math.round(selectedRoll.initial_weight_g)} g iniciales</span>
-              <span>{selectedRoll.location || "Sin ubicación"}</span>
-              <span>{selectedRoll.package_type === "refill" ? "Refill · sin spool" : "Comprado con spool"}</span>
-              <span>{selectedSpool ? `Spool ${selectedSpool.code}` : "Sin spool asignado"}</span>
-              <span>
-                {selectedCostPerGram === null
-                  ? "Costo por gramo pendiente"
-                  : `${formatMoney(selectedRoll.currency, selectedCostPerGram)} / g`}
-              </span>
-            </div>
-
-            <section className="value-summary" aria-label="Valor del rollo">
-              <article>
-                <span>Compra original</span>
-                <strong>
-                  {selectedRoll.price_amount == null
-                    ? "Sin precio"
-                    : formatMoney(selectedRoll.currency, Number(selectedRoll.price_amount))}
-                </strong>
-                <small>{selectedRoll.package_type === "spooled" ? "Incluye spool" : "Solo filamento"}</small>
-              </article>
-              <article>
-                <span>Filamento consumible</span>
-                <strong>
-                  {selectedRoll.filament_cost_amount == null
-                    ? "Sin dato"
-                    : formatMoney(selectedRoll.currency, Number(selectedRoll.filament_cost_amount))}
-                </strong>
-                <small>
-                  {selectedRoll.spool_cost_amount > 0
-                    ? `${formatMoney(selectedRoll.currency, Number(selectedRoll.spool_cost_amount))} separado del spool`
-                    : "Sin costo de spool separado"}
-                </small>
-              </article>
-              <article>
-                <span>Valor restante</span>
-                <strong>
-                  {selectedRemainingValue == null
-                    ? "Pendiente"
-                    : formatMoney(selectedRoll.currency, selectedRemainingValue)}
-                </strong>
-                <small>
-                  {selectedConsumedValue == null
-                    ? "Registrá costo para calcularlo"
-                    : `${formatMoney(selectedRoll.currency, selectedConsumedValue)} consumido`}
-                </small>
-              </article>
-            </section>
-
-            {selectedSpool && (
-              <button
-                className="secondary-action"
-                type="button"
-                disabled={Boolean(pendingSpoolAction)}
-                onClick={() => releaseSpool(selectedRoll)}
-              >
-                {pendingSpoolAction === `release:${selectedSpool.id}`
-                  ? `Liberando ${selectedSpool.code}…`
-                  : `Liberar ${selectedSpool.code} como spool vacío`}
-              </button>
-            )}
-
-            {selectedRoll.drying_notes && <p className="notes">{selectedRoll.drying_notes}</p>}
-
-            <form
-              className={isWeighingHighlighted ? "consume-form weighing-form weighing-form-active" : "consume-form weighing-form"}
-              id="quick-weigh"
-              onSubmit={adjustFromMeasuredWeight}
-            >
-              <h3>Actualizar con balanza</h3>
-              <p className="form-help">Ingresá el peso completo. Restamos la tara antes de guardar el filamento disponible.</p>
-              <label className="weighing-type-field">
-                Referencia de tara
-                <select
-                  value={weighingSpoolTypeId}
-                  disabled={isSavingWeight}
-                  onChange={(event) => {
-                    const typeId = event.target.value;
-                    const type = spoolTypes.find((item) => item.id === typeId);
-                    setWeighingSpoolTypeId(typeId);
-                    if (type) {
-                      setWeighingTare(String(type.total_tare_g));
-                      setWeighingConfidence(type.tare_confidence);
-                    } else {
-                      setWeighingConfidence("unknown");
-                    }
-                    weightRequest.current = null;
-                  }}
-                >
-                  <option value="">Tara manual</option>
-                  {spoolTypes.map((type) => (
-                    <option key={type.id} value={type.id}>
-                      {type.manufacturer} · {type.name} · {type.total_tare_g} g
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <div className="weighing-fields">
-                <label>
-                  Peso total medido
-                  <input
-                    name="measured_total_weight_g"
-                    required
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    placeholder="Ej. 469"
-                    value={measuredTotalWeight}
-                    onChange={(event) => setMeasuredTotalWeight(event.target.value)}
-                  />
-                </label>
-                <label>
-                  Tara usada
-                  <input
-                    name="tare_weight_g"
-                    required
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    placeholder="Ej. 254"
-                    value={weighingTare}
-                    onChange={(event) => setWeighingTare(event.target.value)}
-                  />
-                </label>
-                <label>
-                  Confianza de la tara
-                  <select
-                    value={weighingConfidence}
-                    disabled={isSavingWeight}
-                    onChange={(event) => {
-                      setWeighingConfidence(event.target.value as TareConfidence);
-                      weightRequest.current = null;
-                    }}
-                  >
-                    <option value="verified">Verificada · la pesé</option>
-                    <option value="estimated">Estimada · referencia</option>
-                    <option value="unknown">Desconocida</option>
-                  </select>
-                </label>
-              </div>
-              {selectedRoll.brand === "Bambu Lab" && (
-                <p className="tare-hint">Referencia Bambu: 213 g del spool + 41 g del cartón/NFC = 254 g. Podés corregirla si tu montaje es distinto.</p>
-              )}
-              <div className={measuredRemaining != null && measuredRemaining < 0 ? "weighing-result invalid" : "weighing-result"}>
-                <span>Filamento calculado</span>
-                <strong>{measuredRemaining == null ? "—" : `${measuredRemaining.toLocaleString("es-CR")} g`}</strong>
-                <small>
-                  {measuredDelta == null
-                    ? "Peso total menos tara"
-                    : `${formatSignedGrams(measuredDelta)} vs registro actual`}
-                </small>
-              </div>
-              <button className="primary-action" type="submit" disabled={isSavingWeight || measuredRemaining == null || measuredRemaining < 0}>
-                <Weight size={18} aria-hidden="true" />
-                {isSavingWeight ? "Guardando peso…" : "Guardar peso calculado"}
-              </button>
-            </form>
-
-            <section className="weighing-history" aria-label="Historial reciente de pesajes">
-              <div className="weighing-history-head">
-                <h3>Pesajes recientes</h3>
-                <span>{selectedRollWeighingCount} registros</span>
-                {latestWeighingVariation !== null && (
-                  <small className={Math.abs(latestWeighingVariation) > 5 ? "weighing-variation warning" : "weighing-variation"}>
-                    Última variación {formatSignedGrams(latestWeighingVariation)}
-                  </small>
-                )}
-              </div>
-              {recentWeighings.length ? recentWeighings.map((event, index) => {
-                const previousEvent = selectedRollWeighings[index + 1];
-                const variation = previousEvent
-                  ? Math.round((Number(event.available_weight_g) - Number(previousEvent.available_weight_g)) * 100) / 100
-                  : null;
-
-                return (
-                  <article key={event.id}>
-                    <div>
-                      <strong>{event.measurement_kind === "scale" ? "Balanza" : "Ajuste manual"}</strong>
-                      <span>{new Date(event.measured_at).toLocaleString("es-CR", { dateStyle: "medium", timeStyle: "short" })}</span>
-                    </div>
-                    <div className="weighing-history-values">
-                      {event.measurement_kind === "scale" && (
-                        <span>{Number(event.gross_weight_g).toLocaleString("es-CR")} g − {Number(event.tare_weight_g).toLocaleString("es-CR")} g</span>
-                      )}
-                      <strong>{Number(event.available_weight_g).toLocaleString("es-CR")} g</strong>
-                    </div>
-                    <span className={`confidence-badge confidence-${event.tare_confidence}`}>
-                      {tareConfidenceLabels[event.tare_confidence]}
-                    </span>
-                    {variation !== null && (
-                      <span className={Math.abs(variation) > 5 ? "weighing-delta warning" : "weighing-delta"}>
-                        {formatSignedGrams(variation)} vs anterior
-                      </span>
-                    )}
-                  </article>
-                );
-              }) : (
-                <p className="empty-state">
-                  {selectedHasManualOpeningBalance
-                    ? "Este saldo viene de la carga inicial. El primer pesaje lo reemplaza por una medición trazable."
-                    : "El primer pesaje quedará guardado acá con la tara que usaste."}
-                </p>
-              )}
-            </section>
-
-            <details className="manual-weight">
-              <summary>Ajuste manual de gramos</summary>
-              <form className="consume-form" onSubmit={adjustAvailableWeight}>
-                <div className="inline-fields">
-                <input
-                  key={`${selectedRoll.id}-${selectedRoll.available_weight_g}`}
-                  name="available_weight_g"
-                  required
-                  type="number"
-                  min="0"
-                  max={selectedRoll.initial_weight_g}
-                  step="0.01"
-                  defaultValue={selectedRoll.available_weight_g}
-                  aria-label="Peso disponible en gramos"
-                />
-                <button className="primary-action" type="submit" disabled={isSavingWeight}>
-                  <Weight size={18} aria-hidden="true" />
-                  {isSavingWeight ? "Guardando…" : "Actualizar gramos"}
-                </button>
-                </div>
-              </form>
-            </details>
-
-            <form className="consume-form" id="consume-selected-roll" onSubmit={recordConsumption}>
-              <h3>Registrar consumo</h3>
-              <input id="consumption-project-name" name="project_name" required placeholder="Proyecto: Miniatura Hulk" />
-              <div className="inline-fields">
-                <input name="grams_used" required type="number" min="1" placeholder="Gramos" />
-                <input name="consumed_at" type="date" defaultValue={todayIso()} />
-              </div>
-              <input name="notes" placeholder="Notas opcionales" />
-              <button className="primary-action" type="submit" disabled={isRecordingConsumption}>
-                <Weight size={18} aria-hidden="true" />
-                {isRecordingConsumption ? "Registrando consumo…" : "Descontar gramos"}
-              </button>
-            </form>
-
-            <div className="qr-nfc">
-              <div className="qr-box">
-                {qrDataUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={qrDataUrl} alt={`QR del rollo ${selectedRoll.color_name}`} />
-                ) : (
-                  <QrCode size={80} aria-hidden="true" />
-                )}
-              </div>
-              <div className="nfc-actions">
-                <button type="button" onClick={copySelectedRollPayload}>
-                  <QrCode size={18} aria-hidden="true" />
-                  Copiar etiqueta
-                </button>
-                <button type="button" onClick={writeNfcTag}>
-                  <Nfc size={18} aria-hidden="true" />
-                  Escribir NFC
-                </button>
-                <button type="button" onClick={scanNfcTag}>
-                  <ScanLine size={18} aria-hidden="true" />
-                  Leer NFC
-                </button>
-                {nfcNote && <p>{nfcNote}</p>}
-              </div>
-            </div>
-
-            <div className="link-actions">
-              {selectedRoll.photo_url && (
-                <a href={selectedRoll.photo_url} target="_blank" rel="noreferrer">
-                  <Camera size={16} aria-hidden="true" />
-                  Foto
-                </a>
-              )}
-              {selectedRoll.purchase_url && (
-                <a href={selectedRoll.purchase_url} target="_blank" rel="noreferrer">
-                  <LinkIcon size={16} aria-hidden="true" />
-                  Comprar
-                </a>
-              )}
-            </div>
-          </aside>
-        )}
       </section>
 
-      <section className="panel shopping-panel">
-        <h2>Por comprar</h2>
-        {shoppingList.length ? (
-          <div className="shopping-list">
-            {shoppingList.map((roll) => {
-              const inventoryLevel = inventoryLevelForRoll(roll);
-
-              return (
-                <div key={roll.id}>
-                  <span className="mini-swatch" style={{ backgroundColor: roll.color_hex }} />
-                  <span>
-                    {roll.brand} {roll.product_line} {roll.color_name}
-                    <small className={inventoryLevelClass(inventoryLevel)}>
-                      {inventoryLevelLabels[inventoryLevel]}
-                    </small>
-                  </span>
-                  <strong>{Math.round(roll.available_weight_g)} g</strong>
-                </div>
-              );
-            })}
+      <section className="panel shopping-panel" aria-labelledby="restock-title">
+        <div className="section-head">
+          <div>
+            <h2 id="restock-title">{spoolText("restock.title")}</h2>
+            <p className="restock-intro">{spoolText("restock.intro")}</p>
           </div>
+          <span>{restockNeeded.length}</span>
+        </div>
+        {restockNeeded.length ? (
+          <>
+            <h3 className="restock-heading">{spoolText("restock.need")}</h3>
+            <div className="restock-list">{restockNeeded.map(renderRestockCard)}</div>
+          </>
         ) : (
-          <p className="empty-state">No hay rollos bajos por ahora.</p>
+          <p className="empty-state">{spoolText(restockBacked.length ? "restock.noneBacked" : "restock.none")}</p>
+        )}
+        <p className="restock-sr" id="restock-where-help">{spoolText("restock.whereHelp")}</p>
+        {restockBacked.length > 0 && (
+          <div className="restock-backed">
+            <button className="restock-backed-toggle" type="button" aria-expanded={showBackedRestock} aria-controls="restock-backed-list"
+              onClick={() => setShowBackedRestock((value) => !value)}>
+              <span>{spoolText("restock.backed", { count: restockBacked.length })}</span>
+              <small>{spoolText("restock.backedHelp")}</small>
+            </button>
+            {showBackedRestock && <div className="restock-list" id="restock-backed-list">{restockBacked.map(renderRestockCard)}</div>}
+          </div>
         )}
       </section>
 

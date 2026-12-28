@@ -1,6 +1,12 @@
 // Local production build. All provider traffic is mocked; no real account or writes.
 const { chromium, expect } = require('playwright/test');
 const assert = require('node:assert/strict');
+// INV-REC-01a (#101): print profiles live in the filament details → Características.
+async function openProfiles(page) {
+  await page.locator('.roll-card-open').first().click();
+  await page.getByRole('tab', { name: 'Características', exact: true }).click();
+  await page.getByRole('button', { name: 'Perfiles de impresión', exact: true }).click();
+}
 const fs = require('node:fs/promises');
 const base = process.env.TEST_BASE_URL || 'http://127.0.0.1:3117';
 assert.ok(['127.0.0.1', 'localhost'].includes(new URL(base).hostname));
@@ -49,11 +55,11 @@ const roll = { id: 'da250000-0000-4000-8000-000000000021', brand: 'Elegoo', mate
         await page.goto(base);
         await page.getByRole('button', { name: /Perfil.*profiles@example/ }).waitFor();
         await page.getByRole('button', { name: 'Inventario', exact: true }).filter({ visible: true }).click();
-        await page.getByRole('button', { name: 'Perfiles de impresión', exact: true }).click();
+        await openProfiles(page);
         await expect.poll(() => page.evaluate(() => document.body.style.overflow)).toBe('hidden');
       }
       await open();
-      const modal = page.getByRole('dialog');
+      const modal = page.locator('[role="dialog"][aria-labelledby="print-profiles-title"]');
       await modal.getByRole('button', { name: 'Nueva configuración' }).click();
       await expect(modal.getByRole('heading', { name: 'Configuración de impresión', exact: true })).toBeFocused();
       await modal.getByLabel('Nombre del perfil').fill('PLA Pro probado');
@@ -75,7 +81,7 @@ const roll = { id: 'da250000-0000-4000-8000-000000000021', brand: 'Elegoo', mate
       await modal.getByRole('alert').waitFor();
       await page.reload();
       await page.getByRole('button', { name: 'Inventario', exact: true }).filter({ visible: true }).click();
-      await page.getByRole('button', { name: 'Perfiles de impresión', exact: true }).click();
+      await openProfiles(page);
       await expect(modal.getByLabel('Nombre del perfil')).toHaveValue('PLA Pro probado');
       await expect(modal.getByLabel('Nombre del perfil')).toBeDisabled();
       await modal.getByRole('button', { name: 'Reintentar guardado' }).click();
@@ -91,6 +97,8 @@ const roll = { id: 'da250000-0000-4000-8000-000000000021', brand: 'Elegoo', mate
       assert.equal(revisions.length, 2); assert.equal(revisions[0].nozzle_temperature_c, 220); assert.equal(revisions[1].nozzle_temperature_c, 225);
       await page.screenshot({ path: `node_modules/.tools/print-profiles/history-${width}.png` });
       await modal.getByRole('button', { name: 'Cerrar perfiles de impresión' }).click();
+      // The filament details stay open underneath (#101); closing them unlocks the page.
+      await page.getByRole('button', { name: 'Cerrar ficha' }).click();
       await expect.poll(() => page.evaluate(() => document.body.style.overflow)).toBe('');
       assert.deepEqual(errors, []);
       await context.close();
@@ -103,10 +111,12 @@ const roll = { id: 'da250000-0000-4000-8000-000000000021', brand: 'Elegoo', mate
     });
     await page.goto(base);
     await page.getByRole('button', { name: 'Inventario', exact: true }).filter({ visible: true }).click();
-    await page.getByRole('button', { name: 'Perfiles de impresión', exact: true }).click();
-    await expect(page.getByRole('dialog')).toContainText('El modo local/demo no guarda estas configuraciones');
+    await openProfiles(page);
+    await expect(page.locator('[role="dialog"][aria-labelledby="print-profiles-title"]')).toContainText('El modo local/demo no guarda estas configuraciones');
     assert.equal(await page.getByRole('button', { name: 'Nueva configuración' }).count(), 0);
     await expect.poll(() => page.evaluate(() => document.body.style.overflow)).toBe('hidden');
+    await page.keyboard.press('Escape');
+    // Escape closes the profiles first, then the filament details underneath (#101).
     await page.keyboard.press('Escape');
     await expect.poll(() => page.evaluate(() => document.body.style.overflow)).toBe('');
     await context.close();
