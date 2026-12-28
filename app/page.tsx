@@ -2575,6 +2575,7 @@ export default function Home() {
     if (isSavingProductionRun) return false;
     activateLocalMode();
     const fingerprint = JSON.stringify(values);
+    const ownerId = signedInUserId;
     setIsSavingProductionRun(true);
 
     try {
@@ -2588,6 +2589,10 @@ export default function Home() {
         const { data, error } = await supabase.rpc("complete_production_run_v4", {
           p_request_id: request.id, p_values: values
         });
+        // PROD-SAFE-01: a response that arrives after an account switch belongs to the
+        // account that sent it; never merge it into another account's inventory.
+        // The request ID stays in memory, so the same account can retry without duplicates.
+        if (activeUserId.current !== ownerId) return false;
 
         if (error || !data) {
           setSyncNote(`No se pudo cerrar la corrida. Podés reintentar sin duplicar consumos: ${error?.message ?? "respuesta vacía"}`);
@@ -2767,7 +2772,7 @@ export default function Home() {
       setSyncNote(`Producción de ${project.name} guardada localmente y descontada del inventario.`);
       return true;
     } catch (error) {
-      setSyncNote(`No se pudo cerrar la corrida: ${error instanceof Error ? error.message : "error inesperado"}`);
+      if (activeUserId.current === ownerId) setSyncNote(`No se pudo cerrar la corrida: ${error instanceof Error ? error.message : "error inesperado"}`);
       return false;
     } finally {
       setIsSavingProductionRun(false);
